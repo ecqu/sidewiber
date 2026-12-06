@@ -1,3 +1,6 @@
+![FeedbackTester](feedbacktester.png)
+
+
 # Feedback Tester for Linux — v5
 
 A native Linux replacement for Microsoft's Windows Forms / DirectInput Feedback Tester. It uses Tkinter and Linux EV_FF through `python-evdev`.
