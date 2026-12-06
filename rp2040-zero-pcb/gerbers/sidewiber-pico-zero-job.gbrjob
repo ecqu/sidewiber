@@ -5,12 +5,12 @@
       "Application": "Pcbnew",
       "Version": "10.0.8"
     },
-    "CreationDate": "2026-12-04T21:39:30+02:00"
+    "CreationDate": "2026-12-06T18:37:01+02:00"
   },
   "GeneralSpecs": {
     "ProjectId": {
-      "Name": "ffb-adapt-pico-zero-v2",
-      "GUID": "6666622d-6164-4617-9074-2d7069636f2d",
+      "Name": "sidewiber-pico-zero",
+      "GUID": "73696465-7769-4626-9572-2d7069636f2d",
       "Revision": "rev?"
     },
     "Size": {
@@ -34,47 +34,47 @@
   ],
   "FilesAttributes": [
     {
-      "Path": "ffb-adapt-pico-zero-v2-F_Cu.gbr",
+      "Path": "sidewiber-pico-zero-F_Cu.gbr",
       "FileFunction": "Copper,L1,Top",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-B_Cu.gbr",
+      "Path": "sidewiber-pico-zero-B_Cu.gbr",
       "FileFunction": "Copper,L2,Bot",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-F_Paste.gbr",
+      "Path": "sidewiber-pico-zero-F_Paste.gbr",
       "FileFunction": "SolderPaste,Top",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-B_Paste.gbr",
+      "Path": "sidewiber-pico-zero-B_Paste.gbr",
       "FileFunction": "SolderPaste,Bot",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-F_Silkscreen.gbr",
+      "Path": "sidewiber-pico-zero-F_Silkscreen.gbr",
       "FileFunction": "Legend,Top",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-B_Silkscreen.gbr",
+      "Path": "sidewiber-pico-zero-B_Silkscreen.gbr",
       "FileFunction": "Legend,Bot",
       "FilePolarity": "Positive"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-F_Mask.gbr",
+      "Path": "sidewiber-pico-zero-F_Mask.gbr",
       "FileFunction": "SolderMask,Top",
       "FilePolarity": "Negative"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-B_Mask.gbr",
+      "Path": "sidewiber-pico-zero-B_Mask.gbr",
       "FileFunction": "SolderMask,Bot",
       "FilePolarity": "Negative"
     },
     {
-      "Path": "ffb-adapt-pico-zero-v2-Edge_Cuts.gbr",
+      "Path": "sidewiber-pico-zero-Edge_Cuts.gbr",
       "FileFunction": "Profile",
       "FilePolarity": "Positive"
     }
