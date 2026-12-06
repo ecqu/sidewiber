@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+main = (root / "main.c").read_text()
+pio = (root / "vendor/read_extra_controllers.pio").read_text()
+cmake = (root / "CMakeLists.txt").read_text()
+precision_desc = (root / "usb_profile_descriptors_precision.c").read_text()
+gamepad_desc = (root / "usb_profile_descriptors_gamepad.c").read_text()
+usb = (root / "usb_descriptors.c").read_text()
+backend = (root / "ffb_backend.c").read_text()
+
+# Four dedicated runtime readers, one 32-bit FIFO word per clock sample.
+for name, count in (("read_precision_3bit", "set x, 15"),
+                    ("read_precision_1bit", "set x, 31"),
+                    ("read_gamepad", "in pins, 3"),
+                    ("read_gamepad_1bit", "in pins, 1")):
+    assert f".program {name}" in pio
+    assert count in pio
+assert pio.count("push block") == 5  # PP 3-bit: one; PP 1-bit: two; each GamePad mode: one
+assert pio.count("mov isr, null") == 5
+assert pio.count("irq wait 0") == 4
+assert pio.count("nop [31]") == 12  # three cooldown instructions per reader
+# Each separately loaded PIO program must fit the RP2040's 32-instruction RAM.
+program_counts = {}
+current = None
+for line in pio.splitlines():
+    if line.startswith(".program "):
+        current = line.split()[1]
+        program_counts[current] = 0
+        continue
+    if line.startswith("% c-sdk"):
+        current = None
+        continue
+    if current is None:
+        continue
+    code = line.split(";", 1)[0].strip()
+    if code and not code.startswith(".") and not code.endswith(":"):
+        program_counts[current] += 1
+assert set(program_counts) == {"read_precision_3bit", "read_precision_1bit", "read_gamepad", "read_gamepad_1bit"}
+assert all(count <= 32 for count in program_counts.values()), program_counts
+assert "precision3_packet:" in pio and "precision1_packet:" in pio
+assert pio.count("set pins, 1 [31]") == 2
+assert pio.count("nop [7]") == 2
+assert "set pins, 0" in pio
+# The PP cooldown uses two nested loops because PIO SET immediates are
+# limited to five bits (0..31). Each inner loop is 31 * 97 cycles; include
+# SET X / JMP Y-- overhead plus initial SET Y and final packet jump.
+assert pio.count("set y, 1") == 2
+assert pio.count("set x, 30") == 2
+assert "jmp y-- precision3_cooldown_outer" in pio
+assert "jmp y-- precision1_cooldown_outer" in pio
+assert "set x, 61" not in pio
+pp_cooldown_cycles = 1 + 2 * (1 + 31 * 97 + 1) + 1
+assert pp_cooldown_cycles == 6020
+assert abs((pp_cooldown_cycles / 2000000.0) - 0.00301) < 1e-12
+assert abs((40 / 2000000.0) - 0.000020) < 1e-12  # 20us PP trigger pulse
+assert 'pico_set_program_version(sidewiber "0.5.0")' in cmake
+assert "sm_config_set_in_shift(&c, true, false, 32)" in pio
+assert "sm_config_set_fifo_join(&c, fifo_join)" in pio
+assert "read_precision_3bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_RX" in pio
+assert "read_precision_1bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_RX" in pio
+assert "read_gamepad_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
+assert "read_gamepad_1bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
+
+# Main configures DMA before starting a streaming PIO reader, waits for each
+# complete packet, decodes it, re-arms DMA and only then clears PIO IRQ 0.
+assert '#include "hardware/dma.h"' in main
+assert "dma_claim_unused_channel(true)" in main
+assert "pio_get_dreq(gameport_pio, gameport_sm, false)" in main
+assert "dma_channel_wait_for_finish_blocking" in main
+assert "input_device_decode_precision_samples" in main
+assert "input_device_decode_gamepad_chain_samples" in main
+assert "stream_dma_start();\n        pio_interrupt_clear(gameport_pio, 0u);" in main
+
+# Discovery may identify PP from either pre-ID packet length, but runtime
+# always uses the proven 16x3 rising-edge DMA reader after the ID exchange.
+# The FFB Pro's known-good fixed reader remains separate.
+normalized_main = " ".join(main.split())
+assert "profile == DEVICE_PROFILE_PRECISION_PRO" in main
+assert "&read_precision_3bit_program" in main
+assert "&read_precision_1bit_program" not in main
+assert "stream_sample_mode = 3u" in main
+assert "stream_sample_count = 16u" in main
+assert "start_selected_device(DEVICE_PROFILE_PRECISION_PRO, 3u, 0u)" in normalized_main
+assert "profile == DEVICE_PROFILE_GAMEPAD || profile == DEVICE_PROFILE_PRECISION_PRO" in normalized_main
+assert "pio_add_program(gameport_pio, &read_joystick_program)" in main
+assert "DIAG_STAGE_PRECISION_VALID = 19" in main
+assert "DIAG_STAGE_GAMEPAD_VALID = 20" in main
+assert "normal_sample_count == 5u" in main  # 5 triplets = 15-bit GamePad
+assert "detection.gamepad_count" in main
+assert "gamepad_count < 1u || gamepad_count > 4u" in main
+assert "stream_sample_count - 1u" in main
+assert "stream_sample_words[64]" in main and "stream_sample_bytes[64]" in main
+assert "device_profile_get_gamepad_count()" in main
+assert "tud_hid_n_report(pad" in main
+
+# Input-only USB personalities must not advertise PID/FFB reports.
+for desc in (precision_desc, gamepad_desc):
+    assert "SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK" in desc
+    assert "OUTPUT_SET_EFFECT" not in desc
+    assert "FEATURE_CREATE_NEW_EFFECT" not in desc
+assert "#define SIDEWIBER_INPUT_PROFILE_GAMEPAD 1" in gamepad_desc
+assert "SIDEWIBER_USB_PID_PRECISION" in usb
+assert "SIDEWIBER_USB_PID_GAMEPAD" in usb
+assert "DEVICE_PROFILE_PRECISION_PRO" in backend
+assert "DEVICE_PROFILE_GAMEPAD" in backend
+
+assert "read_extra_controllers.pio" in cmake
+assert "hardware_dma" in cmake
+# The fixed PP 16x3 runtime reader matches the 2MHz production AUTO probe;
+# GamePad stays on its independently timed 1MHz reader.
+assert "read_precision_3bit_program_init(gameport_pio, gameport_sm, offset, 2000000u" in normalized_main
+assert "read_gamepad_program_init(gameport_pio, gameport_sm, offset, 1000000u" in normalized_main
+assert "read_gamepad_1bit_program_init(gameport_pio, gameport_sm, offset, 1000000u" in normalized_main
+
+
+# An unrecognized short first packet must get Necroware's one-time digital-mode
+# activation sequence before AUTO retries discovery (legacy/analog mode path).
+assert "enable_sidewinder_digital_mode_once" in main
+assert "static const uint16_t delays_us[] = {150u, 875u, 450u, 150u}" in main
+assert "busy_wait_us(20u)" in main and "busy_wait_us(3000u)" in main
+assert "if (!digital_mode_enable_sent)" in main
+assert "flags |= (1u << 10)" in main
+
+print("Precision Pro and GamePad 1/3-bit chain PIO, DMA, multi-HID USB personality, PP fixed 16x3 post-ID reader and legacy-mode fallback checks: PASS", program_counts)

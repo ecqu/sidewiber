@@ -1,0 +1,61 @@
+; SideWinder Force Feedback Wheel input acquisition.
+;
+; Unlike the FFP's 16-clock packet, the Wheel sends 11 clock triplets
+; (33 bits total). The first 8 triplets auto-push as a 24-bit word; the final
+; 3 triplets are pushed explicitly as a 9-bit, MSB-aligned word.
+;
+; Follow the same trigger/sample phase as the known-working read_joystick.pio:
+; after the trigger pulse, sample the first low phase and then wait for its
+; rising edge. Do not discard an initial low phase: the AVR QueryFFP routine
+; counts the first clock edge as part of the 11-clock Wheel packet.
+
+.program read_wheel
+    set pins, 1 [19]        ; Keep the same trigger pulse as the proven A22 reader
+    set pins, 0
+
+    set x, 10               ; 11 clock triplets, including the first phase
+
+wheel_sample:
+    wait 0 gpio 3           ; Data stable while CLK is low
+    in pins, 3              ; Sample D0/D1/D2 as one triplet
+    wait 1 gpio 3           ; Wait for next clock phase
+    jmp x-- wheel_sample
+
+    push block              ; Push final 9 bits after the 24-bit auto-push
+    irq wait 0              ; CPU drains both words, then clears IRQ 0
+
+    set x, 31               ; Cooldown, matching the existing reader
+cooldown:
+    nop [31]
+    nop [31]
+    jmp x-- cooldown
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+void read_wheel_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    pio_sm_config c = read_wheel_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, pin_trigger, 1);
+    sm_config_set_jmp_pin(&c, pin_clk);
+    sm_config_set_in_pins(&c, pin_d0);
+    sm_config_set_in_shift(&c, true, true, 24);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+
+    pio_gpio_init(pio, pin_trigger);
+    pio_gpio_init(pio, pin_clk);
+    pio_gpio_init(pio, pin_d0);
+    pio_gpio_init(pio, pin_d1);
+    pio_gpio_init(pio, pin_d2);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_trigger, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_clk, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_d0, 3, false);
+
+    float div = clock_get_hz(clk_sys) / freq;
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_clear_fifos(pio, sm);
+}
+%}

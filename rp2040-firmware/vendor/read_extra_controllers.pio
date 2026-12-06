@@ -1,0 +1,196 @@
+; Runtime input readers for non-FFB SideWinder controllers.
+;
+; Each sample is pushed as one 32-bit FIFO word so DMA drains the whole
+; packet without making the CPU service timing-critical clock edges.
+; IN PINS,3 samples all data lines; callers extract bits 31..29.
+; IN PINS,1 samples only D0; callers extract bit 31.
+;
+; Each reader signals PIO IRQ 0 after a complete packet and waits for the CPU
+; to re-arm DMA and clear the IRQ. The trigger remains an output.
+
+.program read_precision_3bit
+precision3_packet:
+    set pins, 1 [31]          ; 16us at 2MHz
+    nop [7]                  ; another 4us: preserve the 20us pulse
+    set pins, 0
+    set x, 15
+    wait 1 gpio 3             ; match Necroware's initial clock-high wait
+precision3_sample:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; Necroware readBits(): sample after rising edge
+    in pins, 3
+    push block
+    mov isr, null
+    jmp x-- precision3_sample
+    irq wait 0
+    ; PIO SET immediates are limited to 0..31. Use two 31-iteration
+    ; inner loops to retain the approximately 3ms trigger-low cooldown.
+    set y, 1
+precision3_cooldown_outer:
+    set x, 30
+precision3_cooldown:
+    nop [31]
+    nop [31]
+    nop [31]
+    jmp x-- precision3_cooldown
+    jmp y-- precision3_cooldown_outer
+    jmp precision3_packet
+
+.program read_precision_1bit
+precision1_packet:
+    set pins, 1 [31]          ; 16us at 2MHz
+    nop [7]                  ; another 4us: preserve the 20us pulse
+    set pins, 0
+    set x, 31
+    wait 1 gpio 3             ; match Necroware's initial clock-high wait
+precision1_sample_first32:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; Necroware readBits(): sample after rising edge
+    in pins, 1
+    push block
+    mov isr, null
+    jmp x-- precision1_sample_first32
+    set x, 15
+precision1_sample_last16:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; Necroware readBits(): sample after rising edge
+    in pins, 1
+    push block
+    mov isr, null
+    jmp x-- precision1_sample_last16
+    irq wait 0
+    ; PIO SET immediates are limited to 0..31. Use two 31-iteration
+    ; inner loops to retain the approximately 3ms trigger-low cooldown.
+    set y, 1
+precision1_cooldown_outer:
+    set x, 30
+precision1_cooldown:
+    nop [31]
+    nop [31]
+    nop [31]
+    jmp x-- precision1_cooldown
+    jmp y-- precision1_cooldown_outer
+    jmp precision1_packet
+
+.program read_gamepad
+    pull block                ; CPU supplies total chain sample_count - 1 once
+    mov y, osr                ; retain count across every packet
+gamepad_packet:
+    mov x, y                  ; restore inclusive sample counter each cycle
+    set pins, 1 [19]
+    set pins, 0
+    wait 1 gpio 3             ; match Necroware's initial clock-high wait
+gamepad_sample:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; Necroware readBits(): sample after rising edge
+    in pins, 3
+    push block
+    mov isr, null
+    jmp x-- gamepad_sample
+    irq wait 0
+    set x, 31
+gamepad_cooldown:
+    nop [31]
+    nop [31]
+    nop [31]
+    jmp x-- gamepad_cooldown
+    jmp gamepad_packet
+
+; Compatibility path for controllers/hosts reporting the chain as one data
+; bit per clock. It uses the same dynamic sample count and FIFO handoff, but
+; captures D0 only so the decoder's one-bit triplet view is correct.
+.program read_gamepad_1bit
+    pull block                ; CPU supplies total chain sample_count - 1 once
+    mov y, osr                ; retain count across every packet
+gamepad1_packet:
+    mov x, y                  ; restore inclusive sample counter each cycle
+    set pins, 1 [19]
+    set pins, 0
+    wait 1 gpio 3
+gamepad1_sample:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; sample after rising edge, matching readBits()
+    in pins, 1
+    push block
+    mov isr, null
+    jmp x-- gamepad1_sample
+    irq wait 0
+    set x, 31
+gamepad1_cooldown:
+    nop [31]
+    nop [31]
+    nop [31]
+    jmp x-- gamepad1_cooldown
+    jmp gamepad1_packet
+
+% c-sdk {
+#include "hardware/clocks.h"
+#include "hardware/pio.h"
+
+static void read_extra_controllers_common_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2,
+    pio_sm_config c, enum pio_fifo_join fifo_join)
+{
+    sm_config_set_set_pins(&c, pin_trigger, 1);
+    sm_config_set_in_pins(&c, pin_d0);
+    sm_config_set_in_shift(&c, true, false, 32);
+    /* Precision Pro uses all eight RX entries. GamePad also needs TX for its
+     * one-time dynamic sample-count handoff, so it must keep both 4-word FIFOs. */
+    sm_config_set_fifo_join(&c, fifo_join);
+
+    pio_gpio_init(pio, pin_trigger);
+    pio_gpio_init(pio, pin_clk);
+    pio_gpio_init(pio, pin_d0);
+    pio_gpio_init(pio, pin_d1);
+    pio_gpio_init(pio, pin_d2);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_trigger, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_clk, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_d0, 3, false);
+
+    float div = clock_get_hz(clk_sys) / (float)freq;
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_clear_fifos(pio, sm);
+}
+
+void read_precision_3bit_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    read_extra_controllers_common_init(pio, sm, offset, freq,
+                                       pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
+                                       read_precision_3bit_program_get_default_config(offset),
+                                       PIO_FIFO_JOIN_RX);
+}
+
+void read_precision_1bit_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    read_extra_controllers_common_init(pio, sm, offset, freq,
+                                       pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
+                                       read_precision_1bit_program_get_default_config(offset),
+                                       PIO_FIFO_JOIN_RX);
+}
+
+void read_gamepad_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    read_extra_controllers_common_init(pio, sm, offset, freq,
+                                       pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
+                                       read_gamepad_program_get_default_config(offset),
+                                       PIO_FIFO_JOIN_NONE);
+}
+
+void read_gamepad_1bit_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    read_extra_controllers_common_init(pio, sm, offset, freq,
+                                       pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
+                                       read_gamepad_1bit_program_get_default_config(offset),
+                                       PIO_FIFO_JOIN_NONE);
+}
+%}

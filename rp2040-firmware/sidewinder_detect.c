@@ -1,0 +1,147 @@
+#include "sidewinder_detect.h"
+
+#include <string.h>
+
+uint8_t sidewinder_guess_sample_mode(const uint8_t *samples, size_t count)
+{
+    uint8_t transitions = 0u;
+
+    if (!samples || count < 2u)
+        return 1u;
+
+    for (size_t i = 1u; i < count; ++i)
+        transitions |= (uint8_t)((samples[i - 1u] ^ samples[i]) & 0x06u);
+
+    return transitions ? 3u : 1u;
+}
+
+bool sidewinder_classify(const uint8_t *normal_samples,
+                         size_t normal_count,
+                         const uint8_t *ident_samples,
+                         size_t ident_count,
+                         sidewinder_detection_t *result)
+{
+    uint8_t mode;
+    uint16_t data_bits;
+    device_profile_t profile = DEVICE_PROFILE_UNKNOWN;
+    uint8_t gamepads = 0u;
+
+    if (!normal_samples || !result || normal_count == 0u || normal_count > 255u)
+        return false;
+
+    /* Necroware's Sidewinder::guessModel() identifies the FFB Wheel directly
+     * from the normal packet length. Unlike FFP/Precision Pro, the Wheel does
+     * not perform readID(): 11 samples are 3-bit mode and 33 samples are
+     * 1-bit mode. Do this before consulting identification samples so a Wheel
+     * is never sent into an ID query that it does not answer. */
+    if (normal_count == 11u || normal_count == 33u) {
+        result->profile = DEVICE_PROFILE_SIDEWINDER_WHEEL;
+        result->sample_mode = (normal_count == 11u) ? 3u : 1u;
+        result->gamepad_count = 0u;
+        result->normal_bits = 33u;
+        result->identification_samples = 0u;
+        return true;
+    }
+
+    /* The original GamePad's 15-bit report is five 3-line triplets in
+     * Necroware/Linux capture format. A 15-sample one-bit capture is also
+     * accepted for compatibility with existing synthetic/alternate captures.
+     * This must precede the ambiguous 45-sample FreeStyle/GamePad cases. */
+    if (normal_count == 5u) {
+        result->profile = DEVICE_PROFILE_GAMEPAD;
+        result->sample_mode = 3u;
+        result->gamepad_count = 1u;
+        result->normal_bits = 15u;
+        result->identification_samples = (uint16_t)ident_count;
+        return true;
+    }
+
+    /* Precision Pro and FFB Pro expose their transport mode directly in the
+     * normal packet length, exactly as Necroware's guessModel()/decoder does:
+     * 16 samples are three data bits per clock; 48 samples are one bit per
+     * clock. Do not infer this from transitions in the ID reply: those data
+     * bits can be static on a valid controller and selecting the wrong mode
+     * would start a 48-sample reader against a 16-sample device (or vice versa).
+     * Use ID-line transitions when available and Linux's normal-packet
+     * fallback when the ID transaction yields no samples. */
+    if (normal_count == 16u)
+        mode = 3u;
+    else if (normal_count == 48u)
+        mode = 1u;
+    else {
+        mode = 1u;
+        if (ident_samples && ident_count) {
+            /* Linux sw_connect() normally determines transport width from
+             * readID()'s D1/D2 transitions. */
+            mode = (uint8_t)(mode | sidewinder_guess_sample_mode(ident_samples,
+                                                                  ident_count));
+        } else {
+            /* Match Linux's readID-failed fallback: retry/inspect the normal
+             * packet for D1/D2 transitions. 45/60-bit packets are still gated
+             * by ID length below, so missing ID cannot falsely claim 3/4 pads. */
+            mode = (uint8_t)(mode | sidewinder_guess_sample_mode(normal_samples,
+                                                                  normal_count));
+        }
+    }
+
+    data_bits = (uint16_t)(normal_count * mode);
+
+    switch (data_bits) {
+        case 31u:
+        case 33u:
+            profile = DEVICE_PROFILE_SIDEWINDER_WHEEL;
+            break;
+
+        case 43u:
+            profile = DEVICE_PROFILE_FREESTYLE_PRO;
+            break;
+
+        case 48u:
+            /* SideWinder FFB Pro and Precision Pro share a 48-bit report.
+             * A non-empty ID packet is required; a missing ID response must
+             * not silently turn an FFP into a Precision Pro. */
+            if (ident_count == 0u)
+                return false;
+            profile = (ident_count == 14u) ?
+                DEVICE_PROFILE_SIDEWINDER_FFP : DEVICE_PROFILE_PRECISION_PRO;
+            break;
+
+        case 15u:
+            profile = DEVICE_PROFILE_GAMEPAD;
+            gamepads = 1u;
+            break;
+
+        case 30u:
+            profile = DEVICE_PROFILE_GAMEPAD;
+            gamepads = 2u;
+            break;
+
+        case 45u:
+            if (ident_count <= 40u) {
+                profile = DEVICE_PROFILE_FREESTYLE_PRO;
+            } else {
+                profile = DEVICE_PROFILE_GAMEPAD;
+                gamepads = 3u;
+            }
+            break;
+
+        case 60u:
+            if (ident_count <= 40u) {
+                profile = DEVICE_PROFILE_FREESTYLE_PRO;
+            } else {
+                profile = DEVICE_PROFILE_GAMEPAD;
+                gamepads = 4u;
+            }
+            break;
+
+        default:
+            return false;
+    }
+
+    result->profile = profile;
+    result->sample_mode = mode;
+    result->gamepad_count = gamepads;
+    result->normal_bits = data_bits;
+    result->identification_samples = (uint16_t)ident_count;
+    return true;
+}

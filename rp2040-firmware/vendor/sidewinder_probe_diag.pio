@@ -1,0 +1,90 @@
+; Variable-length SideWinder discovery capture.
+;
+; Normal mode (TX byte 0): send the standard 20us trigger pulse and capture
+; each three-line sample, as before.
+;
+; Necroware-style ID mode (TX byte 1): the CPU supplies two loop values:
+;   Y = rise = dataPacketSize / 2 - 1
+;   X = (dataPacketSize - (rise + 3)) - 1
+; PIO sends the initial trigger pulse, waits for clock-high, then counts rising
+; clock edges itself. After sample position `rise`, it raises the trigger;
+; after positions `rise+1` and `rise+2`, it lowers the trigger. It then skips
+; the remaining normal-packet clock positions and starts storing ID samples.
+; This mirrors Necroware Sidewinder::readID()/readBits(): the trigger pulse is
+; scheduled by clock position, not by an A0 interrupt or a CPU clock counter.
+;
+; The shared trigger/A0 pad remains an output during this mode, matching
+; Necroware's DigitalOutput implementation. It is not switched to input.
+
+.program sidewinder_probe_diag
+    pull block
+    out y, 8                 ; 0 = normal packet, 1 = Necroware ID query
+    set pins, 1 [31]         ; 32 cycles at 2MHz = 16us of trigger high
+    nop [7]                  ; another 8 cycles = 4us; preserve 20us pulse
+    set pins, 0
+    jmp !y capture            ; normal packet: immediately start sampling
+
+    pull block
+    out y, 8                 ; zero-based rise position
+    out x, 8                 ; remaining normal samples minus one
+
+    wait 1 gpio 3             ; readBits(): wait until clock is high
+    irq set 3                 ; tell CPU that clock-start was observed
+
+id_trigger_pre:
+    wait 0 gpio 3
+    wait 1 gpio 3             ; one rising clock edge
+    jmp y-- id_trigger_pre    ; loops rise+1 times (Y-- tests pre-decrement)
+
+    set pins, 1               ; readID(): m_trigger.setHigh() at pos == rise
+    wait 0 gpio 3
+    wait 1 gpio 3             ; pos == rise+1
+    wait 0 gpio 3
+    wait 1 gpio 3             ; pos == rise+2
+    set pins, 0               ; readID(): m_trigger.setLow() at pos == rise+2
+    irq set 2                 ; second trigger pulse completed
+
+id_tail_skip:
+    wait 0 gpio 3
+    wait 1 gpio 3
+    jmp x-- id_tail_skip      ; discard through normal sample N
+
+    irq set 5                 ; next rising edge begins ID samples
+
+capture:
+    wait 1 gpio 3             ; Necroware readBits(): wait for initial clock-high state
+    wait 0 gpio 3
+    wait 1 gpio 3             ; match Necroware readBits(): sample after rising edge
+    in pins, 3
+    push block
+    mov isr, null
+    jmp capture
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+void sidewinder_probe_diag_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    pio_sm_config c = sidewinder_probe_diag_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, pin_trigger, 1);
+    sm_config_set_in_pins(&c, pin_d0);
+    sm_config_set_in_shift(&c, true, false, 32);
+    sm_config_set_out_shift(&c, true, false, 32);
+
+    pio_gpio_init(pio, pin_trigger);
+    pio_gpio_init(pio, pin_clk);
+    pio_gpio_init(pio, pin_d0);
+    pio_gpio_init(pio, pin_d1);
+    pio_gpio_init(pio, pin_d2);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_trigger, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_clk, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_d0, 3, false);
+
+    float div = clock_get_hz(clk_sys) / (float)freq;
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_clear_fifos(pio, sm);
+}
+%}

@@ -1,0 +1,56 @@
+; Experimental FFB Pro reader using Necroware's rising-edge sampling order.
+;
+; This is deliberately separate from read_joystick.pio. The existing reader
+; remains the default because FFB Pro has historically been sensitive to
+; trigger/capture timing. Both programs produce the same two 24-bit RX words.
+
+.program read_joystick_rising
+    set pins, 1 [19]     ; Existing 20us trigger pulse at 1MHz
+    set pins, 0
+
+    set x, 15            ; Acquire 16 chronological 3-bit samples
+    wait 1 gpio 3        ; Synchronize to initial CLK-high state
+
+read_rising_sample:
+    wait 0 gpio 3
+    wait 1 gpio 3        ; Sample immediately after the rising edge
+    in pins, 3
+    jmp x-- read_rising_sample
+
+    irq wait 0
+
+    set x, 31
+read_rising_cooldown:
+    nop [31]
+    nop [31]
+    jmp x-- read_rising_cooldown
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+void read_joystick_rising_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    pio_sm_config c = read_joystick_rising_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, pin_trigger, 1);
+    sm_config_set_in_pins(&c, pin_d0);
+    /* Preserve the legacy FFB Pro two-word FIFO ABI: 24 bits per word. */
+    sm_config_set_in_shift(&c, true, true, 24);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+
+    pio_gpio_init(pio, pin_trigger);
+    pio_gpio_init(pio, pin_clk);
+    pio_gpio_init(pio, pin_d0);
+    pio_gpio_init(pio, pin_d1);
+    pio_gpio_init(pio, pin_d2);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_trigger, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_clk, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_d0, 3, false);
+
+    float div = clock_get_hz(clk_sys) / (float)freq;
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_clear_fifos(pio, sm);
+}
+%}

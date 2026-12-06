@@ -1,0 +1,59 @@
+; Experimental SideWinder FFB Wheel reader using rising-edge samples.
+;
+; The existing low-phase reader remains the default. This alternative keeps
+; the same 11 triplets, 24-bit auto-push followed by a final 9-bit push, and
+; IRQ/cooldown contract. Only the initial clock synchronization and sample
+; edge differ.
+
+.program read_wheel_rising
+    set pins, 1 [19]     ; Preserve the existing 20us trigger pulse
+    set pins, 0
+
+    set x, 10            ; 11 triplets total, including the first sample
+    wait 1 gpio 3        ; Synchronize to initial CLK-high state
+
+wheel_rising_sample:
+    wait 0 gpio 3
+    wait 1 gpio 3        ; Sample D0/D1/D2 immediately after rising edge
+    in pins, 3
+    jmp x-- wheel_rising_sample
+
+    push block          ; Final 9 bits; first 8 triplets auto-pushed at 24 bits
+    irq wait 0
+
+    set x, 31
+wheel_rising_cooldown:
+    nop [31]
+    nop [31]
+    jmp x-- wheel_rising_cooldown
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+void read_wheel_rising_program_init(
+    PIO pio, uint sm, uint offset, uint freq,
+    uint pin_trigger, uint pin_clk, uint pin_d0, uint pin_d1, uint pin_d2)
+{
+    pio_sm_config c = read_wheel_rising_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, pin_trigger, 1);
+    sm_config_set_jmp_pin(&c, pin_clk);
+    sm_config_set_in_pins(&c, pin_d0);
+    /* Keep the same 24-bit autopush and RX word ordering as the old reader. */
+    sm_config_set_in_shift(&c, true, true, 24);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+
+    pio_gpio_init(pio, pin_trigger);
+    pio_gpio_init(pio, pin_clk);
+    pio_gpio_init(pio, pin_d0);
+    pio_gpio_init(pio, pin_d1);
+    pio_gpio_init(pio, pin_d2);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_trigger, 1, true);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_clk, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, pin_d0, 3, false);
+
+    float div = clock_get_hz(clk_sys) / (float)freq;
+    sm_config_set_clkdiv(&c, div);
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_clear_fifos(pio, sm);
+}
+%}

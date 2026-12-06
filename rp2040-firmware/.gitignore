@@ -1,0 +1,19 @@
+# CMake / Pico SDK build output
+build*/
+cmake-build*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.elf
+*.uf2
+*.bin
+*.map
+*.dis
+*.hex
+*.lst
+
+# Editor / local notes
+.vscode/
+.idea/
+notes/

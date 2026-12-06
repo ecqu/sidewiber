@@ -1,0 +1,77 @@
+# Firmware architecture
+
+## Startup and USB ownership
+
+1. RP2040 starts with USB detached in production AUTO mode.
+2. PIO/DMA captures the normal GamePort packet.
+3. `sidewinder_detect.c` classifies the packet length and uses the ID exchange when needed to disambiguate models.
+4. A profile-specific validator must accept the packet before the firmware commits a supported profile.
+5. The selected runtime reader and USB descriptors are configured, then TinyUSB is initialized.
+6. The main loop polls the selected runtime reader and sends the matching HID report(s).
+
+Invalid or unsupported controllers remain unenumerated. The FreeStyle Pro identification path is intentionally fail-closed until a matching input/USB implementation exists.
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `main.c` | Startup, discovery state machine, PIO/DMA reader setup, USB attach and input polling |
+| `sidewinder_detect.c/.h` | Packet-length/model classification and identification validation |
+| `device_profile.c/.h` | Active controller profile and chained GamePad count |
+| `input_device.c/.h` | Controller-specific packet decoding, including per-pad checksum and axes/buttons |
+| `input_filter.c/.h` | FFB Pro/Wheel report smoothing and snapshot generation |
+| `usb_descriptors.c` | Runtime-selected USB device, configuration, interface and string descriptors |
+| `usb_profile_descriptors_*.c` | Profile-specific HID/USB descriptor sets |
+| `ffb_backend.c/.h` | Dispatch between the physical-device FFB backends and input-only profiles |
+| `ffb_engine.c/.h`, `ffb_midi.c/.h` | FFB Pro PID state and SideWinder MIDI commands |
+| `ffb_wheel_backend.c/.h` | Wheel-specific PID report translation and MIDI packets |
+| `ffb_transport.c/.h` | Nonblocking, paced serial transport to the GamePort device |
+| `vendor/*.pio` | PIO state machines for FFB handshake, packet readers and detection |
+
+## SideWinder GamePad chain framing
+
+Every classic GamePad contributes a 15-bit section. The 3-bit capture mode stores three data lines per clock, so a single controller appears as five triplets. The 1-bit fallback stores one D0 bit per clock, so a single controller appears as fifteen samples.
+
+| Pads | 3-bit triplets | 1-bit samples | Total data bits |
+|---:|---:|---:|---:|
+| 1 | 5 | 15 | 15 |
+| 2 | 10 | 30 | 30 |
+| 3 | 15 | 45 | 45 |
+| 4 | 20 | 60 | 60 |
+
+The 15-bit sections are unpacked independently. Each section's even-XOR parity is checked before it is accepted. For a pad at offset `p = pad_index * 15`, the two digital axes are formed from the four direction bits:
+
+```text
+X = bit(p + 3) - bit(p + 2)
+Y = bit(p + 0) - bit(p + 1)
+```
+
+The ten following bits map to A, B, C, X, Y, Z, left trigger, right trigger, Start and M. The decoded report is a separate `sidewiber_report_t` for every GamePad.
+
+A chain of two GamePads has been tested physically. The host tests exercise one through four pads. Three- and four-pad physical chains remain to be verified. The 45- and 60-bit packet lengths retain the identification checks needed to avoid confusing a FreeStyle Pro packet with a three/four-pad chain.
+
+## USB presentation
+
+One physical RP2040 is one USB device. A GamePad chain is represented as a composite USB HID device with one HID interface and interrupt-IN endpoint per GamePad. Linux should consequently create a separate input/joystick device for each interface, not separate USB devices.
+
+The same device PID (`CAFE:4008`) is used for one through four pads. Interface strings distinguish `GamePad 1` through `GamePad 4`.
+
+## FFB isolation
+
+Only the FFB Pro and FFB Wheel profiles select a force-feedback backend. Precision Pro and GamePad are input-only. The backend dispatcher rejects unsupported profiles so they cannot accidentally send MIDI actuator commands to an unrelated controller.
+
+The FFB Pro and Wheel use separate USB PID report/descriptor configurations and separate backend translations. Keep their code paths independent when extending the GamePad or Precision Pro input paths.
+
+## Build-time options
+
+| CMake option | Purpose |
+|---|---|
+| `SIDEWIBER_INPUT_PROFILE=AUTO` | Normal automatic identification and delayed USB enumeration |
+| `SIDEWIBER_INPUT_PROFILE=FFP` | Force the FFB Pro profile for recovery/testing |
+| `SIDEWIBER_INPUT_PROFILE=WHEEL` | Force the FFB Wheel profile for recovery/testing |
+| `SIDEWIBER_AUTO_DIAGNOSTIC=ON` | Temporary HID discovery monitor (`CAFE:4006`) |
+| `SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC=ON` | Early CDC-only serial monitor (`CAFE:400A`) |
+| `SIDEWIBER_FFP_RISING_EDGE_READER=ON` | Select the tested FFB Pro rising-edge runtime reader |
+| `SIDEWIBER_WHEEL_RISING_EDGE_READER=ON` | Select the tested Wheel rising-edge runtime reader |
+
+Use a new build directory after changing options. Both diagnostic personalities must be OFF for the production HID firmware.
