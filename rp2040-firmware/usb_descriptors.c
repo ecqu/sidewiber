@@ -10,6 +10,18 @@
 
 #include <string.h>
 
+/* The debug serial build adds a CDC interface (with an IAD) to the FFP, Wheel
+ * and Precision Pro personalities, so those device descriptors are composite. */
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+#define SW_DEBUG_DEV_CLASS    0xEF
+#define SW_DEBUG_DEV_SUBCLASS 0x02
+#define SW_DEBUG_DEV_PROTOCOL 0x01
+#else
+#define SW_DEBUG_DEV_CLASS    0x00
+#define SW_DEBUG_DEV_SUBCLASS 0x00
+#define SW_DEBUG_DEV_PROTOCOL 0x00
+#endif
+
 #if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
 static const tusb_desc_device_t desc_device_serial_diag = {
     .bLength = sizeof(tusb_desc_device_t),
@@ -32,9 +44,9 @@ static const tusb_desc_device_t desc_device_ffp = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0200,
-    .bDeviceClass = 0x00,
-    .bDeviceSubClass = 0x00,
-    .bDeviceProtocol = 0x00,
+    .bDeviceClass = SW_DEBUG_DEV_CLASS,
+    .bDeviceSubClass = SW_DEBUG_DEV_SUBCLASS,
+    .bDeviceProtocol = SW_DEBUG_DEV_PROTOCOL,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = SIDEWIBER_USB_VID,
     .idProduct = SIDEWIBER_USB_PID_FFP,
@@ -70,9 +82,9 @@ static const tusb_desc_device_t desc_device_wheel = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0200,
-    .bDeviceClass = 0x00,
-    .bDeviceSubClass = 0x00,
-    .bDeviceProtocol = 0x00,
+    .bDeviceClass = SW_DEBUG_DEV_CLASS,
+    .bDeviceSubClass = SW_DEBUG_DEV_SUBCLASS,
+    .bDeviceProtocol = SW_DEBUG_DEV_PROTOCOL,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = SIDEWIBER_USB_VID,
     .idProduct = SIDEWIBER_USB_PID_WHEEL,
@@ -87,9 +99,9 @@ static const tusb_desc_device_t desc_device_precision = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0200,
-    .bDeviceClass = 0x00,
-    .bDeviceSubClass = 0x00,
-    .bDeviceProtocol = 0x00,
+    .bDeviceClass = SW_DEBUG_DEV_CLASS,
+    .bDeviceSubClass = SW_DEBUG_DEV_SUBCLASS,
+    .bDeviceProtocol = SW_DEBUG_DEV_PROTOCOL,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = SIDEWIBER_USB_VID,
     .idProduct = SIDEWIBER_USB_PID_PRECISION,
@@ -234,6 +246,14 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
             text = "CDC GamePort Discovery";
             break;
 #else
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+            if (device_profile_get() == DEVICE_PROFILE_SIDEWINDER_FFP ||
+                device_profile_get() == DEVICE_PROFILE_SIDEWINDER_WHEEL ||
+                device_profile_get() == DEVICE_PROFILE_PRECISION_PRO) {
+                text = "Sidewiber Debug Serial";
+                break;
+            }
+#endif
             if (device_profile_get() == DEVICE_PROFILE_GAMEPAD &&
                 device_profile_get_gamepad_count() > 1u) { text = "GamePad 1"; break; }
             return NULL;

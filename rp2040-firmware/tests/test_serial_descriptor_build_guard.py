@@ -10,7 +10,7 @@ assert "usb_profile_descriptors_serial.c" not in base_sources
 serial_block = cmake.split("if(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)", 1)[1].split("endif()", 1)[0]
 assert "target_sources(sidewiber PRIVATE usb_profile_descriptors_serial.c)" in serial_block
 assert "SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC=1" in serial_block
-assert 'pico_set_program_version(sidewiber "0.5.0")' in cmake
+assert 'pico_set_program_version(sidewiber "0.5.6")' in cmake
 
 # Production descriptor callback selects the CDC configuration only under the
 # same compile-time flag, so no reference remains in a normal HID build.

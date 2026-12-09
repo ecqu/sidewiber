@@ -5,10 +5,12 @@ The FFB Pro profile uses the dedicated PID HID descriptor, `ffb_engine.c`, `ffb_
 ## Transport and reset behavior
 
 - GamePort MIDI is sent at 31,250 baud.
-- Commands are queued through a 4096-byte nonblocking transport rather than waiting synchronously in USB callbacks.
+- Commands are queued through a 4096-byte nonblocking transport rather than waiting synchronously in USB callbacks. Parameter updates (`B5 ... A5` messages) are latest-value-wins: a newer update overwrites an older unsent one for the same effect and parameter.
 - Complete logical MIDI messages are paced with a 1 ms gap; Device Reset has an additional 75 ms stabilization delay before normal FFB Pro commands resume.
 - The Wheel transport uses a separate 100 ms post-reset guard.
 - Device reset is followed by disabling the SideWinder's native auto-centering behavior.
+- On USB suspend the engine sends Stop All; on unmount it discards queued messages and resets the device.
+- Effect-define SysEx checksums are masked to 7 bits (an unmasked sum of 0 once produced the invalid byte `0x80`).
 - The artificial trigger-kick effect is not enabled. It previously risked reusing a stale effect ID after reset.
 
 ## Input processing
@@ -16,6 +18,7 @@ The FFB Pro profile uses the dedicated PID HID descriptor, `ffb_engine.c`, `ffb_
 - The normal FFB Pro packet decoder is preserved as a profile-specific path.
 - X/Y, throttle/slider and Rotation-Z are filtered separately so the full travel is retained while reducing raw jitter.
 - HID reports are prepared from a consistent input snapshot before the USB report is sent.
+- Once a stick has produced 32 frames that pass the odd-parity check, frames that fail it are discarded and count against the link, so an unplugged stick is detected and the device re-discovers.
 
 ## Force-feedback implementation
 

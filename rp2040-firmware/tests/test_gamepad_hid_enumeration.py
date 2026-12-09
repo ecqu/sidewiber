@@ -66,8 +66,10 @@ assert "#elif defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)" in entry
 assert "#else hid_task();" in " ".join(entry.split())
 assert "tud_hid_n_report(pad, REPORT_ID_INPUT_JOYSTICK" in main
 assert "tud_hid_n_ready(pad)" in main
-assert "input_filter_make_gamepad_snapshot(&gamepad_reports[pad]" in main
-assert "input_filter_make_snapshot_for_profile(&report, snapshot, device_profile_get())" in main
+# hid_task() now serialises from a tear-free seqlock snapshot (pads[]), not the live IRQ-written array.
+assert "report_snapshot(&cur, pads)" in main
+assert "input_filter_make_gamepad_snapshot(&pads[pad]" in main
+assert "input_filter_make_snapshot_for_profile(&cur, snapshot, device_profile_get())" in main
 
 # The report path passes ten button bits and the decoded 10-bit X/Y values.
 assert "out[0]=(uint8_t)buttons;out[1]=(uint8_t)(buttons>>8)" in filter_source

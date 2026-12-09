@@ -55,7 +55,7 @@ pp_cooldown_cycles = 1 + 2 * (1 + 31 * 97 + 1) + 1
 assert pp_cooldown_cycles == 6020
 assert abs((pp_cooldown_cycles / 2000000.0) - 0.00301) < 1e-12
 assert abs((40 / 2000000.0) - 0.000020) < 1e-12  # 20us PP trigger pulse
-assert 'pico_set_program_version(sidewiber "0.5.0")' in cmake
+assert 'pico_set_program_version(sidewiber "0.5.6")' in cmake
 assert "sm_config_set_in_shift(&c, true, false, 32)" in pio
 assert "sm_config_set_fifo_join(&c, fifo_join)" in pio
 assert "read_precision_3bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_RX" in pio
@@ -68,7 +68,11 @@ assert "read_gamepad_1bit_program_get_default_config(offset),\n                 
 assert '#include "hardware/dma.h"' in main
 assert "dma_claim_unused_channel(true)" in main
 assert "pio_get_dreq(gameport_pio, gameport_sm, false)" in main
-assert "dma_channel_wait_for_finish_blocking" in main
+# The IRQ must never spin unbounded on DMA: a bounded wait with abort/re-arm
+# replaces dma_channel_wait_for_finish_blocking().
+assert "dma_channel_wait_for_finish_blocking" not in main
+assert "stream_dma_wait_bounded()" in main
+assert "dma_channel_abort((uint)stream_dma_channel)" in main
 assert "input_device_decode_precision_samples" in main
 assert "input_device_decode_gamepad_chain_samples" in main
 assert "stream_dma_start();\n        pio_interrupt_clear(gameport_pio, 0u);" in main

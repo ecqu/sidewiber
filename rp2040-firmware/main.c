@@ -13,7 +13,10 @@
 #include "hardware/irq.h"
 #include "hardware/dma.h"
 #include "hardware/sync.h"
+#include "hardware/watchdog.h"
 #include "tusb.h"
+#include "link_timing.h"
+#include "debug_serial.h"
 
 #if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
 #include "sidewinder_probe_diag.pio.h"
@@ -55,6 +58,30 @@ static volatile sidewiber_report_t report;
 static volatile sidewiber_report_t gamepad_reports[4];
 static volatile bool wheel_valid_frame_seen;
 static bool wheel_backend_notified;
+
+/* The PIO IRQ writes `report`/`gamepad_reports` while hid_task() reads them.
+ * report_seq is a seqlock: odd while the IRQ is mid-update, bumped to the next
+ * even value afterwards, so the reader can retry instead of sending a frame
+ * that mixes two packets. last_frame_us records the last *valid* packet and
+ * lets hid_task() stop reporting held inputs once the controller goes silent. */
+static volatile uint32_t report_seq;
+static volatile uint32_t last_frame_us;
+#define SW_INPUT_STALE_US 500000u
+
+/* Leaky-bucket link quality. A healthy controller occasionally produces a bad
+ * frame; a half-unplugged or noisy port produces many (and some junk frames
+ * still pass parity). Bad frames add SW_LINK_BAD, good frames remove
+ * SW_LINK_GOOD, so the link is declared bad only above ~25% bad frames. While
+ * bad, frames do not count as fresh and the host sees the stale/neutral
+ * report. input_frames_seen gates the disconnect restart so a controller that
+ * never worked cannot cause a reboot loop. */
+static volatile uint8_t link_penalty;
+#define SW_FFP_PARITY_TRUST 32u
+static uint8_t ffp_parity_good;
+static volatile bool input_frames_seen;
+#define SW_LINK_BAD   3u
+#define SW_LINK_GOOD  1u
+#define SW_LINK_LIMIT 96u
 
 /* Precision Pro and classic GamePad have no force-feedback backend. Their
  * runtime readers push one clock sample per 32-bit FIFO word; DMA drains the
@@ -167,7 +194,7 @@ static void serial_diag_task(void)
 
     const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     if (!serial_diag_banner_sent) {
-        serial_diag_writef("# Sidewiber 0.5.0 AUTO DISCOVERY\r\n");
+        serial_diag_writef("# Sidewiber 0.5.6 AUTO DISCOVERY\r\n");
         serial_diag_writef("# CSV: uptime_ms,profile,event,scans,normal_done,classifications,normal_n,id_n,candidate,mode,stage,digital_mode_sent,probe_active,probe_id,probe_count,sm_enabled,pc,rx_fifo,tx_fifo,clk,trig,raw3,d0,runtime_packets,runtime_valid,runtime_invalid,gp_buttons,gp_x,gp_y\r\n");
         serial_diag_banner_sent = true;
     }
@@ -436,6 +463,84 @@ static bool selected_supported_profile(device_profile_t profile)
            profile == DEVICE_PROFILE_GAMEPAD;
 }
 
+static inline void report_write_begin(void)
+{
+    ++report_seq;
+    __dmb();
+}
+
+static inline void report_write_end(bool valid)
+{
+    uint16_t penalty = link_penalty;
+    __dmb();
+    if (valid) {
+        penalty = (penalty > SW_LINK_GOOD) ? (uint16_t)(penalty - SW_LINK_GOOD) : 0u;
+    } else {
+        penalty = (uint16_t)(penalty + SW_LINK_BAD);
+        if (penalty > 255u)
+            penalty = 255u;
+    }
+    link_penalty = (uint8_t)penalty;
+    DBG_INC(frames);
+    if (valid) { DBG_INC(valid); DBG_INC(valid_total); }
+    else { DBG_INC(invalid); DBG_INC(invalid_total); }
+    DBG_SET(penalty, (uint8_t)penalty);
+    if (valid && penalty < SW_LINK_LIMIT) {
+        last_frame_us = time_us_32();
+        input_frames_seen = true;
+    }
+    ++report_seq;
+}
+
+static void report_snapshot(sidewiber_report_t *main_out,
+                            sidewiber_report_t pads_out[4])
+{
+    uint32_t before;
+    uint32_t after;
+    do {
+        before = report_seq;
+        __dmb();
+        memcpy(main_out, (const void *)&report, sizeof(*main_out));
+        memcpy(pads_out, (const void *)gamepad_reports, sizeof(gamepad_reports));
+        __dmb();
+        after = report_seq;
+    } while ((before & 1u) != 0u || before != after);
+}
+
+/* Age of the newest valid frame. The IRQ updates last_frame_us at any time, so
+ * read it before the clock and never let a newer stamp wrap into a huge age
+ * (see link_timing.h). */
+static uint32_t frame_age_us(void)
+{
+    const uint32_t stamp = last_frame_us;
+    return sw_age_us(time_us_32(), stamp);
+}
+
+static bool input_is_stale(void)
+{
+    return frame_age_us() > SW_INPUT_STALE_US;
+}
+
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+uint32_t sw_debug_frame_age_ms(void)
+{
+    return frame_age_us() / 1000u;
+}
+#endif
+
+/* The DMA block should be finished a few bus cycles after the PIO's final
+ * PUSH. If it is not (misaligned FIFO, controller glitch), give up after a
+ * bounded wait instead of spinning forever inside the IRQ handler, which
+ * would freeze USB and require a physical replug. */
+static bool stream_dma_wait_bounded(void)
+{
+    for (uint32_t guard = 20000u; guard != 0u; --guard) {
+        if (!dma_channel_is_busy((uint)stream_dma_channel))
+            return true;
+    }
+    return false;
+}
+
 static void stream_dma_start(void)
 {
     dma_channel_set_write_addr((uint)stream_dma_channel, stream_sample_words, false);
@@ -473,13 +578,21 @@ static void joystick_read_irq(void)
         /* PIO has pushed the complete packet and raised IRQ 0. DMA may be a
          * few bus cycles behind the final PUSH, so wait for its finite block
          * before decoding. Re-arm it before clearing the PIO IRQ. */
-        dma_channel_wait_for_finish_blocking((uint)stream_dma_channel);
+        if (!stream_dma_wait_bounded()) {
+            dma_channel_abort((uint)stream_dma_channel);
+            pio_sm_clear_fifos(gameport_pio, sm);
+            stream_dma_start();
+            pio_interrupt_clear(gameport_pio, 0u);
+            return;
+        }
         for (uint16_t i = 0u; i < stream_sample_count; ++i) {
             stream_sample_bytes[i] = (stream_sample_mode == 3u) ?
                 (uint8_t)((stream_sample_words[i] >> 29) & 0x07u) :
                 (uint8_t)((stream_sample_words[i] >> 31) & 0x01u);
         }
 
+        DBG_SAMPLES(stream_sample_bytes, stream_sample_count);
+        report_write_begin();
         if (profile == DEVICE_PROFILE_PRECISION_PRO) {
             valid = input_device_decode_precision_samples(stream_sample_bytes,
                                                            stream_sample_count,
@@ -500,7 +613,8 @@ static void joystick_read_irq(void)
             }
 #endif
         }
-        (void)valid; /* Invalid packets leave the previous report untouched. */
+        /* Invalid packets leave the previous report untouched. */
+        report_write_end(valid);
         stream_dma_start();
         pio_interrupt_clear(gameport_pio, 0u);
         return;
@@ -513,35 +627,189 @@ static void joystick_read_irq(void)
 
     uint32_t first = pio_sm_get(gameport_pio, sm);
     uint32_t second = pio_sm_get(gameport_pio, sm);
+    DBG_SET(last_first, first);
+    DBG_SET(last_second, second);
 
+    report_write_begin();
     if (profile == DEVICE_PROFILE_SIDEWINDER_WHEEL) {
         valid = input_device_decode_wheel_fifo_words(first, second, &report);
         if (valid)
             wheel_valid_frame_seen = true;
     } else if (profile == DEVICE_PROFILE_SIDEWINDER_FFP) {
         uint64_t raw = ((uint64_t)second << 16) | (uint64_t)(first >> 8);
-        valid = input_device_decode_raw(profile, raw, &report);
+        const bool parity_ok = input_device_validate_ffp_raw(raw);
+        if (parity_ok) {
+            DBG_INC(ffp_par_ok);
+            if (ffp_parity_good < SW_FFP_PARITY_TRUST)
+                ++ffp_parity_good;
+        } else {
+            DBG_INC(ffp_par_bad);
+        }
+        DBG_SET(ffp_trusted, ffp_parity_good >= SW_FFP_PARITY_TRUST);
+#if defined(SIDEWIBER_FFP_RUNTIME_PARITY)
+        /* Strict: drop every frame that fails parity from the first one. */
+        valid = parity_ok && input_device_decode_raw(profile, raw, &report);
+#else
+        /* A disconnected or unpowered FFB Pro still clocks out frames, which
+         * used to be shown as valid input forever. Once this controller has
+         * proven (SW_FFP_PARITY_TRUST good frames) that its frames pass the
+         * odd-parity check, frames that fail it are discarded and count as
+         * bad link frames. Until then every frame is shown as before, so an
+         * unexpected frame layout can never blank a working stick. */
+        if (ffp_parity_good >= SW_FFP_PARITY_TRUST && !parity_ok)
+            valid = false;
+        else
+            valid = input_device_decode_raw(profile, raw, &report);
+#endif
     }
+    report_write_end(valid);
 
     pio_interrupt_clear(gameport_pio, 0u);
 }
 #endif
 
+#if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
+/* Remote wakeup: only wake a suspended host for a *new* button/hat/direction
+ * press relative to the state when the bus went idle. The original code
+ * signalled resume on every loop pass while suspended, which can wake the
+ * host straight back up (when it has armed this device for wake) and also
+ * fires on stuck or held inputs. */
+static uint32_t wake_baseline[4];
+static bool wake_baseline_valid;
+static uint32_t wake_last_try_us;
+
+static void wake_activity(uint32_t out[4])
+{
+    sidewiber_report_t cur;
+    sidewiber_report_t pads[4];
+    report_snapshot(&cur, pads);
+    memset(out, 0, 4u * sizeof(out[0]));
+    if (device_profile_get() == DEVICE_PROFILE_GAMEPAD) {
+        const uint8_t count = device_profile_get_gamepad_count();
+        for (uint8_t pad = 0u; pad < count && pad < 4u; ++pad) {
+            out[pad] = pads[pad].buttons;
+            if (pads[pad].x != 511u) out[pad] |= (1u << 16);
+            if (pads[pad].y != 511u) out[pad] |= (1u << 17);
+        }
+    } else {
+        out[0] = cur.buttons;
+        if (cur.hat != 0u) out[0] |= (1u << 16);
+    }
+}
+
+static void suspended_wake_task(void)
+{
+    uint32_t now_state[4];
+    wake_activity(now_state);
+    if (!wake_baseline_valid) {
+        memcpy(wake_baseline, now_state, sizeof(wake_baseline));
+        wake_baseline_valid = true;
+        return;
+    }
+    bool pressed = false;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        if ((now_state[i] & ~wake_baseline[i]) != 0u)
+            pressed = true;
+        wake_baseline[i] &= now_state[i]; /* released bits can re-arm */
+    }
+    if (!pressed)
+        return;
+    const uint32_t now = time_us_32();
+    if ((uint32_t)(now - wake_last_try_us) < 100000u)
+        return;
+    wake_last_try_us = now;
+    (void)tud_remote_wakeup();
+}
+#endif
+
+#if defined(SIDEWIBER_RESTART_ON_DISCONNECT) && \
+    !defined(SIDEWIBER_AUTO_DIAGNOSTIC) && !defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
+/* The controller that was streaming has gone away (cable pulled, unpowered).
+ * A Precision Pro / FFB Pro / Wheel needs the full identification and
+ * digital-mode handshake again when it returns, and a different controller
+ * may be plugged in, which needs a different USB personality. Both are
+ * exactly what a cold boot does, so drop off the bus and restart. The host
+ * sees the device detach, just as if the controller had been removed. */
+#define SW_DISCONNECT_CONFIRM_US 150000u
+static void connection_task(void)
+{
+    static uint32_t suspect_since_us;
+
+    if (!usb_started || !input_frames_seen)
+        return;
+    if (frame_age_us() < (uint32_t)SIDEWIBER_DISCONNECT_MS * 1000u) {
+        suspect_since_us = 0u;
+        return;
+    }
+    /* Never restart on a single observation: require the silence to persist
+     * for a further 150 ms, re-measured. */
+    const uint32_t now = time_us_32();
+    if (suspect_since_us == 0u) {
+        suspect_since_us = now | 1u;
+        return;
+    }
+    if (sw_age_us(now, suspect_since_us) < SW_DISCONNECT_CONFIRM_US)
+        return;
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+    DBG_LOG("EVT RESTART: no valid frame for %lu ms (link penalty %u); detaching and re-discovering",
+            (unsigned long)(frame_age_us() / 1000u), (unsigned)link_penalty);
+    for (int i = 0; i < 6; ++i) { /* let the message reach the terminal */
+        tud_task();
+        dbg_task();
+        busy_wait_ms(10u);
+    }
+#endif
+    (void)tud_disconnect();
+    busy_wait_ms(30u);
+    watchdog_reboot(0u, 0u, 0u);
+    for (;;)
+        tight_loop_contents();
+}
+#endif
+
 static void hid_task(void)
 {
+#if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
+    if (!usb_started)
+        return;
+    if (tud_suspended()) {
+        suspended_wake_task();
+        return;
+    }
+    wake_baseline_valid = false;
+#else
     if (!usb_started || tud_suspended()) {
         if (usb_started && tud_suspended())
             tud_remote_wakeup();
         return;
     }
+#endif
 #if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
+    sidewiber_report_t cur;
+    sidewiber_report_t pads[4];
+    report_snapshot(&cur, pads);
+    const bool stale = input_is_stale();
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+    {
+        static bool prev_stale;
+        if (stale != prev_stale) {
+            prev_stale = stale;
+            DBG_LOG("EVT input %s", stale ? "STALE: sending neutral report" : "fresh again");
+        }
+    }
+#endif
     if (device_profile_get() == DEVICE_PROFILE_GAMEPAD) {
         const uint8_t gamepad_count = device_profile_get_gamepad_count();
         for (uint8_t pad = 0u; pad < gamepad_count; ++pad) {
             uint8_t pad_snapshot[SIDEWIBER_REPORT_SIZE];
             if (!tud_hid_n_ready(pad))
                 continue;
-            input_filter_make_gamepad_snapshot(&gamepad_reports[pad], pad_snapshot);
+            if (stale) { /* controller gone silent: release everything */
+                pads[pad].buttons = 0u;
+                pads[pad].x = 511u;
+                pads[pad].y = 511u;
+            }
+            input_filter_make_gamepad_snapshot(&pads[pad], pad_snapshot);
             (void)tud_hid_n_report(pad, REPORT_ID_INPUT_JOYSTICK,
                                    pad_snapshot, SIDEWIBER_REPORT_SIZE);
         }
@@ -559,7 +827,14 @@ static void hid_task(void)
         memcpy(snapshot, diagnostic_snapshot_cache, sizeof(snapshot));
 #else
     uint8_t snapshot[SIDEWIBER_REPORT_SIZE];
-    input_filter_make_snapshot_for_profile(&report, snapshot, device_profile_get());
+    if (stale) { /* release buttons/hat and recentre the stick; leave pedals */
+        cur.buttons = 0u;
+        cur.hat = 0u;
+        cur.x = 512u;
+        if (device_profile_get() != DEVICE_PROFILE_SIDEWINDER_WHEEL)
+            cur.y = 512u;
+    }
+    input_filter_make_snapshot_for_profile(&cur, snapshot, device_profile_get());
 #endif
 #if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
     (void)tud_hid_n_report(0x00, REPORT_ID_INPUT_JOYSTICK,
@@ -704,6 +979,7 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
         stream_dma_init();
     }
 
+    last_frame_us = time_us_32();
     pio_interrupt_clear(gameport_pio, 0u);
     pio_set_irq0_source_enabled(gameport_pio, pis_interrupt0, true);
     irq_set_exclusive_handler(PIO0_IRQ_0, joystick_read_irq);
@@ -1064,6 +1340,7 @@ static void initialize_common_hardware(void)
     uart_init(uart0, 31250u);
     gpio_set_function(PIN_MIDI_TX, UART_FUNCSEL_NUM(uart0, PIN_MIDI_TX));
     ffb_transport_init();
+    dbg_init();
     ffb_backend_init();
     input_filter_reset();
 }
@@ -1072,6 +1349,12 @@ int main(void)
 {
     device_profile_init();
     initialize_common_hardware();
+#if defined(SIDEWIBER_WATCHDOG)
+    /* Recover from a wedged PIO/IRQ/USB state without a physical replug. Every
+     * blocking step in this firmware (FFP handshake ~0.4 s, 3 ms cooldowns) is
+     * far below the timeout; the loops below feed it on every pass. */
+    watchdog_enable(SIDEWIBER_WATCHDOG_MS, true);
+#endif
     next_probe_start_us = time_us_32();
 #if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
     /* Attach the CDC-only monitor before touching the GamePort. The host can
@@ -1105,6 +1388,9 @@ int main(void)
 #endif
 
     while (!usb_started) {
+#if defined(SIDEWIBER_WATCHDOG)
+        watchdog_update();
+#endif
         discovery_task();
         ffb_transport_task();
         tight_loop_contents();
@@ -1112,6 +1398,9 @@ int main(void)
 #endif
 
     while (true) {
+#if defined(SIDEWIBER_WATCHDOG)
+        watchdog_update();
+#endif
         if (usb_started) {
 #if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
             if (device_profile_get() == DEVICE_PROFILE_SIDEWINDER_WHEEL &&
@@ -1135,8 +1424,12 @@ int main(void)
             serial_diag_task();
 #else
             hid_task();
+#if defined(SIDEWIBER_RESTART_ON_DISCONNECT)
+            connection_task();
+#endif
 #endif
             ffb_transport_task();
+            dbg_task();
         } else {
             discovery_task();
             ffb_transport_task();

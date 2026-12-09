@@ -18,6 +18,13 @@ void ffb_backend_device_ready(void);
 bool ffb_backend_select(device_profile_t profile);
 device_profile_t ffb_backend_active_profile(void);
 void ffb_backend_set_autocenter(bool enabled);
+/* The host stopped talking to us. A SideWinder keeps playing whatever effect
+ * it was last given, so make sure nothing keeps pushing on the stick.
+ *  - suspended: stop all playing effects, keep effect definitions/state.
+ *  - detached : the USB link dropped; discard queued traffic and fully reset
+ *               the device (the host re-initialises it when it reconnects). */
+void ffb_backend_host_suspended(void);
+void ffb_backend_host_detached(void);
 void ffb_backend_handle_output(uint8_t report_id,
                                const uint8_t *buffer,
                                uint16_t length);

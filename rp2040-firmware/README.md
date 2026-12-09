@@ -1,72 +1,83 @@
-# Sidewiber 0.5.0
+# Sidewiber 0.5.6
 
-**Sidewiber** is RP2040 firmware that connects supported Microsoft SideWinder Gameport controllers to a modern computer over USB. One firmware image automatically identifies the attached controller, starts the matching input/force-feedback path, and only then attaches USB.
+**Sidewiber** is RP2040 firmware that connects Microsoft SideWinder Gameport controllers to a modern computer over USB. One firmware image identifies the attached controller, starts the matching input and force-feedback path, and only then attaches USB.
 
-The project supports the Force Feedback Pro, Force Feedback Wheel, Precision Pro, and up to four chained classic SideWinder GamePads. The GamePads appear to the host as separate joystick devices through one composite USB connection.
+## Supported controllers
 
-## At a glance
+| Controller | USB ID | Force feedback | Status |
+|---|---|---|---|
+| Force Feedback Pro | `CAFE:4004` | Yes | Tested on hardware: input, effects, unplug/replug |
+| Force Feedback Wheel | `CAFE:4005` | Yes | Tested on hardware: input, effects, unplug/replug |
+| Precision Pro | `CAFE:4007` | No | Tested on hardware: input, unplug/replug |
+| Classic GamePad, 1–4 chained | `CAFE:4008` | No | Chain tested on hardware; each pad is its own HID interface |
+| FreeStyle Pro | — | No | Recognized as unsupported; USB stays detached |
 
-| Controller | USB identity | Host input | Force feedback | Validation status |
-|---|---|---|---|---|
-| SideWinder Force Feedback Pro | `CAFE:4004` | Joystick | FFB backend | Physically tested; effects confirmed |
-| SideWinder Force Feedback Wheel | `CAFE:4005` | Wheel axes, separate accelerator/brake | Wheel FFB backend | Physically tested; effects confirmed |
-| SideWinder Precision Pro | `CAFE:4007` | Joystick | None | Input path tested; cold-start detection caveat remains |
-| Classic SideWinder GamePad (1–4 chained) | `CAFE:4008` | One HID joystick interface per pad | None | Single and two-pad operation physically tested; 3–4 pad chain host-tested |
-| SideWinder FreeStyle Pro | — | Not enumerated | None | Recognized as unsupported; USB remains detached |
-
-`CAFE` is retained as the project's existing development VID. The product IDs are kept for continuity with the validated firmware. Obtain an appropriate production VID before distributing hardware broadly; the product strings and project name do not grant ownership of a USB vendor ID.
+`CAFE` is a development VID. Get a proper vendor ID before distributing hardware.
 
 ## Features
 
-- Automatic GamePort device identification with delayed USB enumeration.
-- Dedicated input readers for FFB Pro, FFB Wheel, Precision Pro, and classic GamePad.
-- One-to-four classic GamePads decoded independently from a daisy-chain packet.
-- Independent GamePad HID interfaces, endpoints, and Linux input devices.
-- Separate accelerator and brake axes on the FFB Wheel.
-- Profile-specific FFB backends for FFB Pro and FFB Wheel.
-- Input-only profiles never advertise or send FFB actuator commands.
-- Host-side regression tests for decoders, packet classification, FFB translation, PIO/DMA structure, and USB descriptors.
-- Optional HID and CDC diagnostics for discovery work.
+- Automatic identification; USB stays detached until a supported controller is found.
+- Separate input readers for each controller, with accelerator and brake as separate Wheel axes.
+- Separate force-feedback backends for the FFB Pro and the FFB Wheel; input-only controllers never send actuator commands.
+- Unplug handling: input is released within 0.5 s and, after 2 s, the device detaches and re-discovers, so replugging or swapping controllers just works.
+- Forces are stopped when the USB host suspends or disconnects.
+- Parameter updates (force, period, offset) are latest-value-wins, so a game streaming updates cannot build up lag.
+- Hardware watchdog.
+- Optional debug serial port that logs MIDI bytes, host reports and frame statistics.
+- Host test suite for decoders, FFB translation, transport, PIO/DMA structure and USB descriptors.
 
-## Build on CachyOS (Fish shell)
+## Build
 
-Requirements: Raspberry Pi Pico SDK (the known local setup used SDK 2.0.0), CMake, Ninja or Make, Python 3, and the ARM GNU embedded toolchain supplied/configured for the Pico SDK.
-
-Set the SDK path and build the normal production AUTO firmware:
+Needs the Pico SDK (2.0.0), CMake, Make or Ninja, Python 3 and the ARM embedded toolchain. Each version gets its own build directory:
 
 ```fish
-set -gx PICO_SDK_PATH ~/Projects/joystick/pico-sdk-2.0.0
+set -gx PICO_SDK_PATH /home/q/Projects/joystick/pico-sdk-2.0.0
 set -gx CMAKE_POLICY_VERSION_MINIMUM 3.5
 
-cmake -S . -B build-auto \
+set -l ver (string trim < VERSION)
+cmake -S . -B build-$ver \
   -DSIDEWIBER_INPUT_PROFILE=AUTO \
   -DSIDEWIBER_AUTO_DIAGNOSTIC=OFF \
   -DSIDEWIBER_AUTO_SERIAL_DIAGNOSTIC=OFF \
   -DSIDEWIBER_FFP_RISING_EDGE_READER=ON \
   -DSIDEWIBER_WHEEL_RISING_EDGE_READER=ON
-
-cmake --build build-auto -j (nproc)
+cmake --build build-$ver -j (nproc)
 ```
 
-The output firmware is:
+Flash `build-<version>/sidewiber.uf2` (for example `build-0.5.6/sidewiber.uf2`) to the RP2040-Zero in BOOTSEL mode. Use a fresh build directory whenever you change options.
 
-```text
-build-auto/sidewiber.uf2
-```
+The rising-edge reader options are the tested configuration; they default to OFF so the original readers stay selectable.
 
-Copy the UF2 to the RP2040-Zero in BOOTSEL mode. Use a fresh build directory when changing CMake options; do not reuse a cache from a different profile or diagnostic personality.
+### Options
 
-The two rising-edge reader options are enabled in the command above because that is the tested multi-device configuration used during development. Their defaults remain OFF in CMake so the original reader paths can still be selected deliberately.
+| Option | Default | Effect |
+|---|---|---|
+| `SIDEWIBER_INPUT_PROFILE` | `AUTO` | `AUTO`, or force `FFP` / `WHEEL` for recovery |
+| `SIDEWIBER_WATCHDOG` | ON | Reset if the main loop stalls (`SIDEWIBER_WATCHDOG_MS`, 2000) |
+| `SIDEWIBER_RESTART_ON_DISCONNECT` | ON | Detach and re-discover when a controller stops responding for `SIDEWIBER_DISCONNECT_MS` (2000) |
+| `SIDEWIBER_DEBUG_SERIAL` | OFF | Add a USB serial port to the FFP, Wheel and Precision Pro ([docs/DEBUG_SERIAL.md](docs/DEBUG_SERIAL.md)) |
+| `SIDEWIBER_FFP_RUNTIME_PARITY` | OFF | Experimental: reject FFB Pro frames that fail parity from the first frame |
+| `SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE` | OFF | Experimental: translate Set Envelope for the Wheel (unverified addresses) |
+| `SIDEWIBER_AUTO_DIAGNOSTIC` / `SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC` | OFF | Discovery diagnostics, development only ([docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)) |
 
 ## Host tests
 
-No Pico SDK is needed for the host regression suite:
+No Pico SDK needed (gcc and Python 3):
 
 ```fish
 ./tests/run-host-tests.sh
 ```
 
-The script builds temporary native test binaries, runs the C decoder/backend tests and the Python source/descriptor checks, and removes its temporary build directory afterward.
+## Known limitations
+
+- Wheel Enable/Disable Actuators and Pause/Continue are emulated (Stop All plus restart); the wheel's own F3 codes are unknown. A restarted finite effect begins again from the start.
+- Wheel finite durations are limited to 32.7 s; longer ones are clamped.
+- Wheel Friction is not offered; condition effects translate only the first axis block (no center offset, saturation or dead band).
+- Wheel Ramp direction and the Set Envelope translation are not verified on hardware.
+- The one-bit (33-sample) Wheel packet format is recognized but has no reader, so such a wheel does not enumerate.
+- FreeStyle Pro is unsupported.
+- Three- and four-pad GamePad chains are covered by host tests, not yet by hardware.
+- The debug serial port is not available on the GamePad personality.
 
 ## USB identities
 
@@ -74,12 +85,10 @@ The script builds temporary native test binaries, runs the C decoder/backend tes
 |---|---|
 | `CAFE:4004` | Sidewiber Force Feedback Pro |
 | `CAFE:4005` | Sidewiber Force Feedback Wheel |
-| `CAFE:4006` | Temporary AUTO HID diagnostic |
+| `CAFE:4006` | AUTO HID diagnostic |
 | `CAFE:4007` | Sidewiber Precision Pro |
-| `CAFE:4008` | Sidewiber GamePad / GamePads composite HID |
-| `CAFE:400A` | Early CDC-only GamePort discovery diagnostic |
-
-Production AUTO builds keep USB detached while the GamePort controller is being identified. Unsupported or invalid captures do not cause the firmware to enumerate as a different controller.
+| `CAFE:4008` | Sidewiber GamePad (1–4 HID interfaces) |
+| `CAFE:400A` | CDC-only discovery diagnostic |
 
 ## Classic GamePad mapping
 
@@ -117,31 +126,21 @@ The active firmware pin assignments are defined in `config.h`:
 
 The tested hardware uses an RP2040-Zero. The electrical interface and level conditioning must match the controller/GamePort design; do not connect GamePort signals directly to the RP2040 unless the interface circuitry is appropriate for the signal levels.
 
-## Diagnostics
-
-Diagnostic personalities are development tools, not normal production joystick firmware:
-
-- `SIDEWIBER_AUTO_DIAGNOSTIC=ON` exposes the temporary HID monitor (`CAFE:4006`).
-- `SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC=ON` exposes an early CDC-only monitor (`CAFE:400A`). It does **not** expose joystick HID at the same time.
-
-Use a separate build directory and consult [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md). Production builds must set both options OFF.
-
 ## Project layout
 
 ```text
-Sidewiber-0.5.0/
-├── CMakeLists.txt          # Pico SDK build and firmware target
-├── *.c, *.h               # Active firmware modules
-├── vendor/                 # Pico SDK helper, HID/PID definitions and PIO programs
-├── tests/                  # Native tests and source/descriptor regression checks
-├── docs/                   # Architecture, diagnostics and FFB notes
-├── tools/                  # Spring-curve generation helper
-├── LICENSE
+rp2040-firmware/
+├── CMakeLists.txt     # Pico SDK build
+├── *.c, *.h           # Firmware modules
+├── vendor/            # HID/PID definitions and PIO programs
+├── tests/             # Native tests and source/descriptor checks
+├── docs/              # Architecture, force feedback, debug serial, diagnostics
+├── tools/             # Spring-curve generation helper
 ├── CHANGELOG.md
 └── VERSION
 ```
 
-The archive contains the maintained firmware source, required support files, focused documentation, and host regression tests. Generated build products are not included.
+Documentation: [architecture](docs/ARCHITECTURE.md), [Wheel force feedback](docs/FORCE_FEEDBACK.md), [FFB Pro](docs/FFB_PRO.md), [debug serial](docs/DEBUG_SERIAL.md), [diagnostics](docs/DIAGNOSTICS.md).
 
 ## Origins, technical references, and license
 

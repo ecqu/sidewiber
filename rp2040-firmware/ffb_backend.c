@@ -3,6 +3,7 @@
 #include "ffb_engine.h"
 #include "ffb_wheel_backend.h"
 #include "ffb_midi.h"
+#include "ffb_transport.h"
 #include "usb_report_ids.h"
 
 static const uint8_t effect_type_usb_to_midi[] = {
@@ -78,6 +79,27 @@ void ffb_backend_set_autocenter(bool enabled)
         ffb_midi_set_autocenter(enabled);
     /* Wheel auto-centre is established by its own startup F3/F1 sequence. */
     (void)enabled;
+}
+
+void ffb_backend_host_suspended(void)
+{
+    static const uint8_t stop_all[1] = {3u}; /* PID Device Control: Stop All Effects */
+    if (active_profile == DEVICE_PROFILE_SIDEWINDER_FFP)
+        ffb_engine_handle_output(REPORT_ID_OUTPUT_DEVICE_CONTROL, stop_all, 1u);
+    else if (active_profile == DEVICE_PROFILE_SIDEWINDER_WHEEL)
+        ffb_wheel_backend_stop_all();
+}
+
+void ffb_backend_host_detached(void)
+{
+    static const uint8_t reset[1] = {4u}; /* PID Device Control: Reset */
+    if (active_profile == DEVICE_PROFILE_SIDEWINDER_FFP) {
+        ffb_transport_discard_pending();
+        ffb_engine_handle_output(REPORT_ID_OUTPUT_DEVICE_CONTROL, reset, 1u);
+    } else if (active_profile == DEVICE_PROFILE_SIDEWINDER_WHEEL) {
+        ffb_transport_discard_pending();
+        ffb_wheel_backend_stop_all();
+    }
 }
 
 void ffb_backend_handle_output(uint8_t report_id,

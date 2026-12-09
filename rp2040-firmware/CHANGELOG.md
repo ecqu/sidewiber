@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.5.6 — Wheel effects no longer grow in force
+
+- Documentation rewritten: README, Wheel force-feedback reference (replaces the step-by-step development notes), architecture runtime behavior, FFB Pro and diagnostics notes.
+- Wheel: periodic effects (sine, square, triangle, sawtooth) no longer ramp up while playing. The wave definition's envelope fade level defaults to full scale, so the force started at the effect's amplitude and rose toward 127. The fade level now follows the amplitude, in the F0 definition and with an F1 write to address 9 after each amplitude change. Found with the `wf1` debug command: `wf1 <id> 9 <amplitude>` stopped the growth. A host-supplied envelope (experimental option) is left alone. Constant Force and Ramp are unchanged.
+- Debug serial: the STAT line now names the profile (FFP/FFW/PP/GP), shows cumulative good/bad frame totals for every profile, and shows what the controller last sent: FIFO words for the FFP and Wheel, per-sample digits for the Precision Pro and GamePad.
+
+## 0.5.5 — Wheel duration fix, wf1 debug command
+
+- Wheel: finite durations above 32766 ms no longer wrap. The two 7-bit time bytes hold at most 32766 ms, and a 60000 ms effect (the Linux tester default) used to be sent as 27232 ms; it is now clamped. Infinite (0xffff) is unchanged.
+- Debug serial: `wf1 <id> <addr> <value>` sends one Wheel F1 parameter write through the normal encoder (correct checksum and flag byte), so envelope and other parameters can be tried on a running effect without reflashing. See "Wheel envelope experiments" in docs/DEBUG_SERIAL.md.
+
+## 0.5.4 — Debug serial port, FFP disconnect detection
+
+- New `SIDEWIBER_DEBUG_SERIAL` build option (default OFF): adds a USB serial port next to the normal HID device on the Force Feedback Pro, Wheel and Precision Pro personalities. It logs every MIDI message sent to the controller, every HID output/feature report received from the host, once-a-second frame statistics (rate, valid/invalid, link penalty, FFP parity counters and raw FIFO words, queue depth, drops, coalesced updates) and connection events, and accepts commands including `tx <hex>` to inject raw MIDI. See docs/DEBUG_SERIAL.md. Non-blocking; compiles to nothing when OFF.
+- FFB Pro: once a controller has produced 32 frames that pass the odd-parity check, frames that fail it are discarded and counted as bad link frames, so an unplugged or noisy FFB Pro can be detected and handled by the stale/restart logic. Until trust is earned every frame is shown as before, so an unexpected frame layout cannot blank a working stick. `SIDEWIBER_FFP_RUNTIME_PARITY` still enforces parity from the first frame.
+- Transport: optional trace hook and coalesced-update counter.
+
+## 0.5.3 — Fix spurious restart in 0.5.2
+
+- Fix a race in the 0.5.2 restart-on-disconnect check that could reboot the device within about a second of USB starting, so it flickered on and off the bus and never stayed enumerated. The PIO frame IRQ updates `last_frame_us` at any moment; if it landed between reading the clock and reading the stamp, the unsigned subtraction wrapped to ~71 minutes and the controller looked silent. Age is now computed by a tested helper (`link_timing.h`) that reads the stamp first and treats a newer stamp as age 0. The same race existed, harmlessly, in the 0.5.1 neutral-report check and is fixed there too.
+- A restart now needs the silence to persist for a further 150 ms, re-measured, so no single observation can trigger it.
+
+## 0.5.2 — Disconnect handling, FFB latency, Wheel device control
+
+- Controller disconnect: a Wheel frame in which every line reads the same level (what an idle/unplugged port gives) is no longer accepted. Previously it passed the parity check and reported phantom buttons, full steering and full pedals.
+- Leaky-bucket link quality: frames only count as fresh while fewer than about a quarter of recent frames are bad, so a noisy half-connected port is treated like a missing one.
+- `SIDEWIBER_RESTART_ON_DISCONNECT` (default ON, 2 s): when a controller that was streaming stops responding, detach from USB and restart so identification, digital-mode handshake and USB personality are redone exactly as at power-up. Gated on having seen a valid frame since boot, so a controller that never worked cannot cause a restart loop.
+- FFB latency: parameter updates (FFB Pro B5 and Wheel F1) are latest-value-wins in the transport queue. A still-unsent update for the same effect/parameter is overwritten in place instead of queued behind a backlog. Start/stop/free/define/reset are ordering barriers, and a message already leaving the UART is never modified.
+- Wheel: Enable/Disable Actuators and Pause/Continue are now implemented (emulated with the verified Stop-All and F2 Start; see docs/FORCE_FEEDBACK.md).
+- Wheel: an effect with gain 0 on a condition type (spring/damper/inertia) is no longer played. Linux hid-pidff disables autocenter this way and it previously stayed at full strength on the Wheel.
+- Experimental, default OFF: `SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE` (neutral wave template and Set Envelope translation with unverified F1 addresses).
+- Per-version build directory in the documented build command.
+
+## 0.5.1 — Review fixes and robustness
+
+Hardware-tested on FFP, FFW, Precision Pro, GamePad and GamePad chain.
+
+- Fix FFB Pro SysEx checksum: mask to 7 bits so a sum of 0 no longer emits the invalid byte `0x80` (about 1 in 128 effect definitions).
+- X/Y now reach the full 0..1023 range when the controller does (the hysteresis follower previously capped them at 4..1019).
+- Stop forces when the USB host suspends (Stop All) or detaches (queue discarded, device reset).
+- Reserve FFB queue headroom for condition updates, as already done for other parameter updates.
+- Bound the DMA wait inside the PIO IRQ and re-arm on timeout instead of risking a permanent IRQ spin.
+- Release buttons/hat and recentre X/Y when the controller stops producing valid frames (0.5 s).
+- Remote wakeup only on a new button/hat/direction press, rate limited.
+- Tear-free report hand-off between the PIO IRQ and the USB task (seqlock).
+- Hardware watchdog (`SIDEWIBER_WATCHDOG`, default ON, 2 s).
+- Optional, default-OFF `SIDEWIBER_FFP_RUNTIME_PARITY` to reject corrupt FFB Pro frames.
+
 ## 0.5.0 — Sidewiber project baseline
 
 This is the first independently branded and cleaned Sidewiber release. It packages the validated multi-device firmware baseline formerly tracked as Sidewiber the 0.5.0 baseline, without changing the SideWinder packet formats, validated input decoders, FFB backend behavior, or USB product IDs.
@@ -19,13 +67,13 @@ This is the first independently branded and cleaned Sidewiber release. It packag
 - Two chained GamePads have been physically tested together.
 - Host regression suite covers input decoding, profile detection, FFB packet translations, PIO/DMA source invariants and descriptor construction.
 
-### Known limitations retained
+### Known limitations at 0.5.0 (hot-plug since addressed in 0.5.2)
 
 - Precision Pro cold-start detection remains a known issue requiring further physical verification; the runtime reader selection must not be changed casually.
 - FreeStyle Pro is recognized as unsupported and remains detached.
 - The 33-sample/one-bit Wheel format is recognized but is not enumerated because its dedicated runtime reader is not implemented.
 - Three- and four-GamePad physical chains are covered by host tests but have not yet been physically confirmed.
-- Hot-swapping a GamePort controller after USB enumeration is not implemented.
+- Hot-swapping a GamePort controller after USB enumeration was not implemented.
 
 ### 0.5.0 packaging and USB-name refinement
 

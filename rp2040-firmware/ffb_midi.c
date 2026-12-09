@@ -101,7 +101,10 @@ int ffb_midi_define_effect(const Effect *effect) {
 
     uint8_t checksum=0u;
     for (uint8_t i=5u; i<next; ++i) checksum=(uint8_t)(checksum+d[i]);
-    d[next++]=(uint8_t)(0x80u-(checksum&0x7fu));
+    /* Final mask matters: when the 7-bit sum is 0 the unmasked form yields
+     * 0x80, a MIDI status byte that aborts the SysEx. Upstream adapt-ffb-joy
+     * (ffb.c) and the Wheel backend both use (0x80 - sum) & 0x7f. */
+    d[next++]=(uint8_t)((0x80u-(checksum&0x7fu))&0x7fu);
     d[next++]=0xf7u;
 
     if (!ffb_transport_enqueue(d,next)) {

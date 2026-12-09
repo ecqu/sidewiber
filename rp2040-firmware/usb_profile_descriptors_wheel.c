@@ -29,6 +29,20 @@ const uint8_t sidewiber_wheel_report_descriptor[] = {
 const uint16_t sidewiber_wheel_report_descriptor_size =
     (uint16_t)sizeof(sidewiber_wheel_report_descriptor);
 
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+/* Debug build: HID + CDC serial (see debug_serial.h). */
+enum { ITF_NUM_HID_WHEEL, ITF_NUM_CDC_WHEEL, ITF_NUM_CDC_DATA_WHEEL, ITF_NUM_TOTAL_WHEEL };
+#define WHEEL_CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN)
+#define WHEEL_EPNUM_HID 0x81
+const uint8_t sidewiber_wheel_configuration_descriptor[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL_WHEEL, 0, WHEEL_CONFIG_TOTAL_LEN,
+                          TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID_WHEEL, 0, HID_ITF_PROTOCOL_NONE,
+                       sizeof(sidewiber_wheel_report_descriptor),
+                       WHEEL_EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1),
+    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_WHEEL, 4, 0x82, 8, 0x03, 0x83, 64)
+};
+#else
 enum { ITF_NUM_HID_WHEEL, ITF_NUM_TOTAL_WHEEL };
 #define WHEEL_CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN)
 #define WHEEL_EPNUM_HID 0x81
@@ -39,5 +53,6 @@ const uint8_t sidewiber_wheel_configuration_descriptor[] = {
                        sizeof(sidewiber_wheel_report_descriptor),
                        WHEEL_EPNUM_HID, CFG_TUD_HID_EP_BUFSIZE, 1)
 };
+#endif
 const uint16_t sidewiber_wheel_configuration_descriptor_size =
     (uint16_t)sizeof(sidewiber_wheel_configuration_descriptor);

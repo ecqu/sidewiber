@@ -28,7 +28,7 @@
 #endif
 #define CFG_TUD_HID 4
 #ifndef CFG_TUD_CDC
-#if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
+#if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC) || defined(SIDEWIBER_DEBUG_SERIAL)
 #define CFG_TUD_CDC 1
 #else
 #define CFG_TUD_CDC 0

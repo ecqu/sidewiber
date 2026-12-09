@@ -15,6 +15,18 @@ option(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC "Enumerate CDC serial immediately and st
 if(SIDEWIBER_AUTO_DIAGNOSTIC AND SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
     message(FATAL_ERROR "Select only one AUTO diagnostic interface")
 endif()
+option(SIDEWIBER_WATCHDOG
+       "Reset the RP2040 if the main loop stalls (recovers wedged PIO/IRQ/USB without a replug)" ON)
+set(SIDEWIBER_WATCHDOG_MS 2000 CACHE STRING "Hardware watchdog timeout in milliseconds")
+option(SIDEWIBER_DEBUG_SERIAL
+       "DEBUG: add a USB serial port to the FFP/Wheel/Precision Pro personalities that logs MIDI bytes, host output reports and frame statistics" OFF)
+option(SIDEWIBER_RESTART_ON_DISCONNECT
+       "Detach USB and restart (full re-discovery) when a controller that was streaming stops responding" ON)
+set(SIDEWIBER_DISCONNECT_MS 2000 CACHE STRING "Milliseconds without a valid frame before restarting on disconnect")
+option(SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE
+       "EXPERIMENTAL: neutral Wheel wave template (fade time 0) and translate Set Envelope reports (unverified F1 addresses)" OFF)
+option(SIDEWIBER_FFP_RUNTIME_PARITY
+       "EXPERIMENTAL: reject FFB Pro runtime frames that fail the odd-parity/hat check" OFF)
 option(SIDEWIBER_FFP_RISING_EDGE_READER
        "Use the experimental Necroware rising-edge FFB Pro runtime reader" OFF)
 option(SIDEWIBER_WHEEL_RISING_EDGE_READER
@@ -38,6 +50,7 @@ pico_sdk_init()
 add_executable(sidewiber
     main.c
     usb.c
+    debug_serial.c
     usb_descriptors.c
     usb_profile_descriptors_ffp.c
     usb_profile_descriptors_wheel.c
@@ -79,6 +92,31 @@ else()
     message(STATUS "Sidewiber profile: automatic SideWinder identification; USB enumeration delayed")
 endif()
 
+if(SIDEWIBER_WATCHDOG)
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_WATCHDOG=1
+                               SIDEWIBER_WATCHDOG_MS=${SIDEWIBER_WATCHDOG_MS})
+endif()
+
+if(SIDEWIBER_DEBUG_SERIAL)
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_DEBUG_SERIAL=1)
+    message(STATUS "Debug serial enabled (FFP/Wheel/Precision Pro get an extra CDC port)")
+endif()
+
+if(SIDEWIBER_RESTART_ON_DISCONNECT)
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_RESTART_ON_DISCONNECT=1
+                               SIDEWIBER_DISCONNECT_MS=${SIDEWIBER_DISCONNECT_MS})
+endif()
+
+if(SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE)
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE=1)
+    message(WARNING "EXPERIMENTAL: Wheel envelope translation uses unverified F1 addresses")
+endif()
+
+if(SIDEWIBER_FFP_RUNTIME_PARITY)
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_FFP_RUNTIME_PARITY=1)
+    message(WARNING "EXPERIMENTAL: FFB Pro runtime frames failing the parity check are dropped; if the stick stops responding, rebuild with SIDEWIBER_FFP_RUNTIME_PARITY=OFF")
+endif()
+
 if(SIDEWIBER_FFP_RISING_EDGE_READER)
     target_compile_definitions(sidewiber PRIVATE SIDEWIBER_FFP_RISING_EDGE_READER=1)
     message(WARNING "EXPERIMENTAL: FFB Pro runtime input uses rising-edge PIO sampling; rebuild with SIDEWIBER_FFP_RISING_EDGE_READER=OFF to restore the known-good low-phase reader")
@@ -112,6 +150,7 @@ target_link_libraries(sidewiber PUBLIC
     hardware_pio
     hardware_uart
     hardware_dma
+    hardware_watchdog
     tinyusb_device
     tinyusb_board
 )
@@ -142,5 +181,5 @@ if(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC AND TARGET tinyusb_device)
 endif()
 
 pico_set_program_name(sidewiber "Sidewiber")
-pico_set_program_version(sidewiber "0.5.0")
+pico_set_program_version(sidewiber "0.5.6")
 pico_add_extra_outputs(sidewiber)

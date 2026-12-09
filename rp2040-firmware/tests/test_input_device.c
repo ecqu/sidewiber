@@ -81,6 +81,13 @@ static uint64_t wheel_packet_to_samples(const uint8_t packet[6])
 
 static void check_wheel_decoder(void)
 {
+    {
+        /* Idle/floating data lines: all-ones passes parity but is not a frame. */
+        sidewiber_report_t idle;
+        assert(!input_device_decode_wheel_samples(0x1ffffffffull, &idle));
+        assert(!input_device_decode_wheel_samples(0u, &idle));
+        assert(!input_device_decode_wheel_fifo_words(0xffffff00u, 0xff800000u, &idle));
+    }
     uint64_t state = UINT64_C(0xd1b54a32d192ed03);
 
     /* Brake is reported in native polarity, not inverted as in adapt-ffb-joy

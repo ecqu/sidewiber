@@ -2,6 +2,8 @@
 
 Sidewiber has two optional AUTO diagnostic personalities. They are for firmware development and should not be used for normal joystick operation.
 
+To watch a running controller (MIDI traffic, host reports, frame statistics) without giving up its normal HID device, use the debug serial build instead: [DEBUG_SERIAL.md](DEBUG_SERIAL.md).
+
 ## Early CDC serial monitor (`CAFE:400A`)
 
 This mode enumerates a CDC serial interface immediately at boot and keeps GamePort discovery running even when no controller is recognized. It is CDC-only and does not expose joystick HID.

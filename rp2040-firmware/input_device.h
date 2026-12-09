@@ -25,6 +25,9 @@ bool input_device_decode_ffp_samples(const uint8_t *samples,
 
 /* Validate an FFP candidate before selecting its USB identity. The normal
  * packet must have odd parity across 48 bits and a legal 0..8 hat value. */
+/* Same odd-parity + hat<=8 gate used at discovery, applied to an assembled
+ * 48-bit FFB Pro frame. */
+bool input_device_validate_ffp_raw(uint64_t raw);
 bool input_device_validate_ffp_samples(const uint8_t *samples,
                                        size_t sample_count);
 

@@ -70,6 +70,10 @@
 #define WHEEL_F1_PERIODIC_AMPLITUDE 0x07u
 #define WHEEL_F1_PERIODIC_PERIOD 0x0au
 #define WHEEL_F1_PERIODIC_OFFSET 0x0bu
+/* Periodic envelope fade level (hardware-verified in 0.5.5 with `wf1`): the
+ * wave definition's default of 0x7f makes the force ramp from the effect's
+ * amplitude up toward full scale, so every periodic effect "grew". */
+#define WHEEL_F1_PERIODIC_FADE_LEVEL 0x09u
 #define WHEEL_F1_RAMP_DIRECTION 0x02u
 #define WHEEL_F1_RAMP_START 0x07u
 #define WHEEL_F1_RAMP_END 0x0bu
@@ -111,10 +115,21 @@ typedef struct {
     uint8_t ramp_direction;
     uint16_t duration_ms;
     uint16_t period_ms;
+    bool host_running;   /* the host asked for this effect to be playing */
+    bool host_envelope;  /* the host set an envelope: keep the fade level it chose */
+    uint32_t start_ms;   /* when it was last (re)started, for finite effects */
 } wheel_effect_t;
 
 static wheel_effect_t effects[WHEEL_EFFECT_SLOTS];
 static bool startup_queued;
+/* Enable/Disable Actuators and Pause/Continue have no verified Wheel F3
+ * command, so they are emulated with the verified primitives (F3 Stop All
+ * and F2 Start): effects the host believes are running are remembered, the
+ * output is silenced, and they are restarted on resume. A restarted finite
+ * effect begins again from its start. */
+static bool actuators_enabled = true;
+static bool output_paused;
+static void apply_condition_gain(uint8_t id, wheel_effect_t *e, uint8_t old_gain);
 static uint8_t last_block_id;
 static uint8_t last_load_status;
 
@@ -129,6 +144,11 @@ static uint16_t usb_time_to_wheel14(uint16_t value)
      * Wheel's two 7-bit time bytes (2 ms units). 0xffff means infinite. */
     if (value == 0xffffu)
         return 0u;
+    /* Two 7-bit bytes of 2 ms units hold at most 32766 ms. Longer finite
+     * durations (Linux sends 60000 ms from some tools) used to lose bit 15
+     * and wrap to a much shorter time (60000 ms became 27232 ms); clamp. */
+    if (value > 0x7fffu)
+        value = 0x7fffu;
     return (uint16_t)((value & 0x7f00u) | ((value & 0x00ffu) >> 1));
 }
 
@@ -147,6 +167,14 @@ static uint8_t map_periodic_offset(int8_t offset)
 static bool queue_message(const uint8_t *data, size_t length)
 {
     return ffb_transport_enqueue(data, length);
+}
+
+/* F1 parameter modifies: newest value replaces an older unsent one for the same
+ * (address, effect). F0/F2/F3 stay ordered, plain messages and act as barriers. */
+static bool queue_param_message(const uint8_t *data, size_t length)
+{
+    return ffb_transport_enqueue_coalesced(
+        data, length, ((uint32_t)0xf1u << 16) | ((uint32_t)(data[2] & 0x3fu) << 8) | data[3]);
 }
 
 static bool ensure_wheel_started(void)
@@ -189,7 +217,20 @@ static bool send_f1(uint8_t effect_id, uint8_t address, uint16_t value)
     packet[3] = (uint8_t)(effect_id & 0x7fu);
     packet[4] = (uint8_t)(value & 0x7fu);
     packet[5] = (uint8_t)((value >> 7) & 0x7fu);
-    return queue_message(packet, sizeof(packet));
+    return queue_param_message(packet, sizeof(packet));
+}
+
+/* Periodic amplitude change. The wave definition also carries an envelope
+ * fade level that defaults to full scale; left alone, the force ramps from the
+ * amplitude up to that level (the effect "grows"). Keep the fade level equal to
+ * the amplitude so the envelope is flat, unless the host chose an envelope. */
+static bool send_periodic_amplitude(uint8_t id, uint8_t amplitude)
+{
+    if (!send_f1(id, WHEEL_F1_PERIODIC_AMPLITUDE, amplitude))
+        return false;
+    if (!effects[id].host_envelope)
+        (void)send_f1(id, WHEEL_F1_PERIODIC_FADE_LEVEL, amplitude);
+    return true;
 }
 
 /* Condition coefficients in the Wheel alpha1 source are already packed as
@@ -212,7 +253,7 @@ static bool send_f1_packed7(uint8_t effect_id, uint8_t address, uint16_t packed)
     packet[3] = (uint8_t)(effect_id & 0x7fu);
     packet[4] = value_l;
     packet[5] = value_h;
-    return queue_message(packet, sizeof(packet));
+    return queue_param_message(packet, sizeof(packet));
 }
 
 static void send_f2(uint8_t effect_id, uint8_t operation)
@@ -359,7 +400,13 @@ static bool send_wave_sysex(uint8_t id)
     uint8_t body[WHEEL_F0_WAVE_BODY_LEN] = {
         0x20u, 0x02u, 0x7fu, 0x00u, 0x00u, 0x40u,
         0x7fu, 0x00u, 0x40u, 0x7fu, 0x00u, 0x00u,
+#if defined(SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE)
+        /* Fade time 0, as the Constant Force template already uses: no
+         * envelope segment unless the host sends a Set Envelope report. */
+        0x7fu, 0x00u, 0x00u, 0x7fu, 0x74u, 0x03u, 0x3eu
+#else
         0x7fu, 0x65u, 0x12u, 0x7fu, 0x74u, 0x03u, 0x3eu
+#endif
     };
     uint16_t duration14;
     uint16_t sum = 0u;
@@ -406,6 +453,8 @@ static bool send_wave_sysex(uint8_t id)
             ramp_midpoint_from_levels(start_level, end_level) : 0x3eu;
     } else {
         body[12] = effects[id].amplitude;
+        if (!effects[id].host_envelope)
+            body[15] = effects[id].amplitude; /* flat envelope, see send_periodic_amplitude() */
         body[16] = (uint8_t)(effects[id].period_ms & 0x7fu);
         body[17] = (uint8_t)((effects[id].period_ms >> 7) & 0x7fu);
         body[18] = effects[id].y_offset;
@@ -603,6 +652,8 @@ static void apply_constant_force(uint8_t id, wheel_effect_t *effect)
 void ffb_wheel_backend_init(void)
 {
     clear_all_effects();
+    actuators_enabled = true;
+    output_paused = false;
     startup_queued = false;
     last_block_id = 0u;
     last_load_status = 3u;
@@ -717,11 +768,13 @@ static void set_effect(const uint8_t *b, uint16_t n)
     effect->duration_ms = duration;
 
     if (effect->sent_to_wheel) {
+        const uint8_t old_gain = effect->gain;
         effect->gain = gain;
+        apply_condition_gain(id, effect, old_gain);
         if (effect->periodic_received) {
             uint8_t amplitude = scale_periodic_magnitude(effect->raw_magnitude, gain);
             if (amplitude != effect->amplitude &&
-                send_f1(id, WHEEL_F1_PERIODIC_AMPLITUDE, amplitude))
+                send_periodic_amplitude(id, amplitude))
                 effect->amplitude = amplitude;
         }
         if (effect->constant_received)
@@ -818,7 +871,7 @@ static void set_periodic(const uint8_t *b, uint16_t n)
 
     if (effect->amplitude != amplitude) {
         if (!effect->sent_to_wheel ||
-            send_f1(id, WHEEL_F1_PERIODIC_AMPLITUDE, amplitude))
+            send_periodic_amplitude(id, amplitude))
             effect->amplitude = amplitude;
     }
     if (effect->y_offset != offset) {
@@ -884,24 +937,151 @@ static void set_constant_force(const uint8_t *b, uint16_t n)
     apply_constant_force(id, effect);
 }
 
+static bool output_active(void)
+{
+    return actuators_enabled && !output_paused;
+}
+
+/* PID: an effect with gain 0 produces no force. The Wheel's condition
+ * effects (spring/damper/inertia) take no gain on the wire, so honour it by
+ * not playing them. Linux hid-pidff disables autocenter exactly this way (a
+ * Spring effect with gain 0), and it silently stayed at full strength. */
+static bool is_condition_effect(const wheel_effect_t *e)
+{
+    return e->midi_effect_type == 0x08u || e->midi_effect_type == 0x09u ||
+           e->midi_effect_type == 0x0au;
+}
+
+static bool effect_muted(const wheel_effect_t *e)
+{
+    return is_condition_effect(e) && e->gain == 0u;
+}
+
+static void start_effect_now(uint8_t id, wheel_effect_t *e)
+{
+    e->start_ms = ffb_transport_now_ms();
+    send_f2(id, WHEEL_F2_START);
+}
+
+static void apply_condition_gain(uint8_t id, wheel_effect_t *e, uint8_t old_gain)
+{
+    bool was_muted;
+    bool now_muted;
+    if (!e->host_running || !output_active() || !is_condition_effect(e))
+        return;
+    was_muted = old_gain == 0u;
+    now_muted = e->gain == 0u;
+    if (!was_muted && now_muted)
+        send_f2(id, WHEEL_F2_STOP);
+    else if (was_muted && !now_muted)
+        start_effect_now(id, e);
+}
+
+static bool effect_expired(const wheel_effect_t *e)
+{
+    if (e->duration_ms == 0u || e->duration_ms == 0xffffu)
+        return false;
+    return (uint32_t)(ffb_transport_now_ms() - e->start_ms) >= e->duration_ms;
+}
+
+static void resume_effects(void)
+{
+    uint8_t id;
+    for (id = WHEEL_EFFECT_FIRST_ID; id <= WHEEL_EFFECT_LAST_ID; ++id) {
+        wheel_effect_t *e = &effects[id];
+        if (!e->allocated || !e->host_running || effect_muted(e))
+            continue;
+        if (effect_expired(e)) {
+            e->host_running = false;
+            continue;
+        }
+        start_effect_now(id, e);
+    }
+}
+
+static void clear_running_flags(uint8_t except)
+{
+    uint8_t id;
+    for (id = WHEEL_EFFECT_FIRST_ID; id <= WHEEL_EFFECT_LAST_ID; ++id)
+        if (id != except)
+            effects[id].host_running = false;
+}
+
 static void effect_operation(const uint8_t *b, uint16_t n)
 {
     uint8_t id;
     uint8_t operation;
+    wheel_effect_t *e;
 
     if (n < 2u)
         return;
     id = b[0];
     operation = b[1];
-    if (operation == 1u) {
-        send_f2(id, WHEEL_F2_START);
-    } else if (operation == 2u) {
-        send_f3(WHEEL_F3_STOP_ALL);
-        send_f2(id, WHEEL_F2_START);
+    if (id < WHEEL_EFFECT_FIRST_ID || id > WHEEL_EFFECT_LAST_ID ||
+        !effects[id].allocated)
+        return;
+    e = &effects[id];
+    if (operation == 1u || operation == 2u) {
+        if (operation == 2u) {
+            clear_running_flags(id);
+            send_f3(WHEEL_F3_STOP_ALL);
+        }
+        e->host_running = true;
+        e->start_ms = ffb_transport_now_ms();
+        /* While actuators are disabled or output is paused the start is
+         * remembered and replayed on resume. */
+        if (output_active() && !effect_muted(e))
+            start_effect_now(id, e);
     } else if (operation == 3u) {
+        e->host_running = false;
         send_f2(id, WHEEL_F2_STOP);
     }
 }
+
+#if defined(SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE)
+/* EXPERIMENTAL. PID Set Envelope: block, attack level, fade level, attack
+ * time, fade time (ms). The F1 parameter addresses below are inferred from
+ * the known ones (parameters are numbered in F0 body order, a 14-bit time
+ * taking one slot) and have not been verified on hardware. */
+static uint16_t envelope_time_units(uint16_t ms)
+{
+    uint16_t units = (uint16_t)(ms >> 1);
+    return units > 0x3fffu ? 0x3fffu : units;
+}
+
+static void set_envelope(const uint8_t *b, uint16_t n)
+{
+    uint8_t id;
+    uint8_t attack_level;
+    uint8_t fade_level;
+    uint8_t a_level_addr, a_time_addr, f_time_addr, f_level_addr;
+    wheel_effect_t *e;
+
+    if (n < 7u)
+        return;
+    id = b[0];
+    if (id < WHEEL_EFFECT_FIRST_ID || id > WHEEL_EFFECT_LAST_ID ||
+        !effects[id].allocated || !effects[id].sent_to_wheel)
+        return;
+    e = &effects[id];
+    e->host_envelope = true;
+    if (e->midi_effect_type == 0x06u) {          /* constant force */
+        a_level_addr = 0x04u; a_time_addr = 0x05u; f_time_addr = 0x07u; f_level_addr = 0x08u;
+    } else if (e->midi_effect_type >= 0x02u && e->midi_effect_type <= 0x04u) {
+        /* periodic (sine/square/triangle/saw share the wave template) */
+        a_level_addr = 0x05u; a_time_addr = 0x06u; f_time_addr = 0x08u; f_level_addr = 0x09u;
+    } else {
+        return;
+    }
+    attack_level = (uint8_t)(b[1] >> 1);
+    fade_level = (uint8_t)(b[2] >> 1);
+    (void)send_f1(id, a_level_addr, attack_level);
+    (void)send_f1(id, f_level_addr, fade_level);
+    /* send_f1() splits a plain 14-bit value; times are in 2 ms units. */
+    (void)send_f1(id, a_time_addr, envelope_time_units(read_u16le(&b[3])));
+    (void)send_f1(id, f_time_addr, envelope_time_units(read_u16le(&b[5])));
+}
+#endif
 
 static void block_free(const uint8_t *b, uint16_t n)
 {
@@ -915,6 +1095,7 @@ static void block_free(const uint8_t *b, uint16_t n)
         clear_all_effects();
         return;
     }
+    /* clear_effect() below also drops the host_running flag. */
     if (id < WHEEL_EFFECT_FIRST_ID || id > WHEEL_EFFECT_LAST_ID ||
         !effects[id].allocated)
         return;
@@ -930,9 +1111,38 @@ static void device_control(const uint8_t *b, uint16_t n)
     control = b[0];
     switch (control) {
         case 3u: /* Stop all effects */
+            clear_running_flags(0u);
             send_f3(WHEEL_F3_STOP_ALL);
             break;
+        case 1u: /* Enable actuators (emulated, see above) */
+            if (!actuators_enabled) {
+                actuators_enabled = true;
+                if (!output_paused)
+                    resume_effects();
+            }
+            break;
+        case 2u: /* Disable actuators (emulated) */
+            if (actuators_enabled) {
+                actuators_enabled = false;
+                send_f3(WHEEL_F3_STOP_ALL);
+            }
+            break;
+        case 5u: /* Pause (emulated) */
+            if (!output_paused) {
+                output_paused = true;
+                send_f3(WHEEL_F3_STOP_ALL);
+            }
+            break;
+        case 6u: /* Continue (emulated) */
+            if (output_paused) {
+                output_paused = false;
+                if (actuators_enabled)
+                    resume_effects();
+            }
+            break;
         case 4u: /* Reset */
+            actuators_enabled = true;
+            output_paused = false;
             /* A reset also clears the Wheel's parameter setup. Replay the
              * complete initialization stream, not just F3 Reset, so later
              * effects start from the same configured state as first connect. */
@@ -940,13 +1150,15 @@ static void device_control(const uint8_t *b, uint16_t n)
             startup_queued = false;
             (void)ensure_wheel_started();
             break;
-        case 1u: /* Enable actuators: not emitted; Reset is the known enable path */
-        case 2u: /* Disable actuators: v6 F3 command was rolled back for diagnosis */
-        case 5u: /* Pause: v6 F3 command not yet hardware-verified */
-        case 6u: /* Continue: v6 F3 command not yet hardware-verified */
         default:
             break;
     }
+}
+
+void ffb_wheel_backend_stop_all(void)
+{
+    if (startup_queued)
+        send_f3(WHEEL_F3_STOP_ALL);
 }
 
 void ffb_wheel_backend_handle_output(uint8_t report_id,
@@ -990,6 +1202,9 @@ void ffb_wheel_backend_handle_output(uint8_t report_id,
          * and fade values, so accept this report without changing Wheel state.
          * Dynamic envelope-to-F1 mapping remains future work. */
         case REPORT_ID_OUTPUT_SET_ENVELOPE:
+#if defined(SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE)
+            set_envelope(buffer, length);
+#endif
             break;
         case REPORT_ID_OUTPUT_SET_RAMP:
             set_ramp_force(buffer, length);
@@ -998,3 +1213,12 @@ void ffb_wheel_backend_handle_output(uint8_t report_id,
             break;
     }
 }
+
+#if defined(SIDEWIBER_DEBUG_SERIAL)
+bool ffb_wheel_backend_debug_f1(uint8_t id, uint8_t address, uint16_t value)
+{
+    if (!ensure_wheel_started())
+        return false;
+    return send_f1(id, (uint8_t)(address & 0x3fu), (uint16_t)(value & 0x3fffu));
+}
+#endif

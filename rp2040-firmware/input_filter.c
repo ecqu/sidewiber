@@ -74,6 +74,11 @@ void input_filter_make_snapshot_for_profile(
     }else{
         s.x=track_hyst16(rx,s.x,XY_HYST);
         s.y=track_hyst16(ry,s.y,XY_HYST);
+        /* The hysteresis follower lags the raw value by XY_HYST, so without
+         * this the axes top out at 1019 and bottom out at 4. Snap to the true
+         * end stops so full deflection reads full scale. */
+        if(rx>=1023u)s.x=1023u;else if(rx==0u)s.x=0u;
+        if(ry>=1023u)s.y=1023u;else if(ry==0u)s.y=0u;
         s.slider=filter_slider(rs);
         s.z=slew1(mapped_z,s.z);
     }

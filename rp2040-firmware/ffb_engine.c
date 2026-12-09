@@ -75,6 +75,13 @@ static bool queue_msg(const uint8_t *m, uint32_t n) {
     return ffb_transport_enqueue(m,n);
 }
 
+/* Parameter updates: the newest value replaces an older unsent update for the
+ * same (parameter, effect), keeping latency bounded while a game streams. */
+static bool queue_param(const uint8_t *m, uint32_t n) {
+    return ffb_transport_enqueue_coalesced(m,n,
+        ((uint32_t)0xb5u<<16)|((uint32_t)m[1]<<8)|m[2]);
+}
+
 /* A3/A14 engine packed representation: low 7 bits live in bits 0..6 and
  * the high MIDI byte lives in bits 8..14. */
 static bool modify_cached_packed(uint8_t id,uint8_t address,uint16_t packed) {
@@ -92,16 +99,19 @@ static bool modify_cached_packed(uint8_t id,uint8_t address,uint16_t packed) {
     if(ffb_transport_occupancy()>3072u) return false;
     uint8_t m[6]={0xb5u,address,(uint8_t)(id&0x7fu),0xa5u,
                   (uint8_t)(packed&0x7fu),(uint8_t)((packed>>8)&0x7fu)};
-    if(!queue_msg(m,6u)) return false;
+    if(!queue_param(m,6u)) return false;
     last[ix]=packed; *valid|=bit;
     return true;
 }
 
 /* A10/A15 condition path: a conventional 14-bit integer split at bit 7. */
 static void modify_raw14(uint8_t id,uint8_t param,uint16_t value) {
+    /* Same back-pressure as modify_cached_packed(): keep headroom in the
+     * queue so Stop/Free/Reset are never starved by a flood of updates. */
+    if(ffb_transport_occupancy()>3072u) return;
     uint8_t m[6]={0xb5u,param,(uint8_t)(id&0x7fu),0xa5u,
                   (uint8_t)(value&0x7fu),(uint8_t)((value>>7)&0x7fu)};
-    queue_msg(m,6u);
+    queue_param(m,6u);
 }
 
 static void op3(uint8_t op,uint8_t id){uint8_t m[3]={0xb5u,op,(uint8_t)(id&0x7fu)};queue_msg(m,3u);}

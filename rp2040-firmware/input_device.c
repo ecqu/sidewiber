@@ -111,6 +111,14 @@ bool input_device_decode_wheel_samples(uint64_t samples,
     if (!out)
         return false;
 
+    /* A disconnected or unpowered Wheel leaves the data lines idle: every
+     * sample reads the same level. The all-ones frame has odd parity (33
+     * bits), so the parity check alone accepts it and reports phantom
+     * buttons/axes. No real Wheel state is all ones or all zeros. */
+    if ((samples & 0x1ffffffffull) == 0x1ffffffffull ||
+        (samples & 0x1ffffffffull) == 0u)
+        return false;
+
     pack_wheel_samples(samples, packet);
     if (!wheel_packet_parity_ok(packet))
         return false;
@@ -154,12 +162,20 @@ bool input_device_decode_ffp_samples(const uint8_t *samples,
 }
 
 
+bool input_device_validate_ffp_raw(uint64_t raw)
+{
+    uint8_t parity = 0u;
+    for (unsigned bit = 0u; bit < 48u; ++bit)
+        parity ^= (uint8_t)((raw >> bit) & 1u);
+    /* Linux sidewinder.c accepts FFP/Precision Pro reports only when the
+     * 48-bit parity is odd and the four-bit hat code is at most eight. */
+    return parity == 1u && ((raw >> 42u) & 0x0fu) <= 8u;
+}
+
 bool input_device_validate_ffp_samples(const uint8_t *samples,
                                        size_t sample_count)
 {
     uint64_t raw = 0u;
-    uint8_t parity = 0u;
-    uint8_t hat;
 
     if (!samples || sample_count != 16u)
         return false;
@@ -167,13 +183,7 @@ bool input_device_validate_ffp_samples(const uint8_t *samples,
     for (size_t i = 0u; i < 16u; ++i)
         raw |= (uint64_t)(samples[i] & 0x07u) << (i * 3u);
 
-    for (unsigned bit = 0u; bit < 48u; ++bit)
-        parity ^= (uint8_t)((raw >> bit) & 1u);
-
-    hat = (uint8_t)((raw >> 42u) & 0x0fu);
-    /* Linux sidewinder.c accepts FFP/Precision Pro reports only when the
-     * 48-bit parity is odd and the four-bit hat code is at most eight. */
-    return parity == 1u && hat <= 8u;
+    return input_device_validate_ffp_raw(raw);
 }
 
 

@@ -25,7 +25,9 @@ Invalid or unsupported controllers remain unenumerated. The FreeStyle Pro identi
 | `ffb_backend.c/.h` | Dispatch between the physical-device FFB backends and input-only profiles |
 | `ffb_engine.c/.h`, `ffb_midi.c/.h` | FFB Pro PID state and SideWinder MIDI commands |
 | `ffb_wheel_backend.c/.h` | Wheel-specific PID report translation and MIDI packets |
-| `ffb_transport.c/.h` | Nonblocking, paced serial transport to the GamePort device |
+| `ffb_transport.c/.h` | Nonblocking, paced serial transport to the GamePort device; coalesces parameter updates |
+| `link_timing.h` | Overflow-safe age of a timestamp written by the PIO interrupt |
+| `debug_serial.c/.h`, `debug_text.h` | Optional debug serial port (MIDI trace, host reports, statistics, commands) |
 | `vendor/*.pio` | PIO state machines for FFB handshake, packet readers and detection |
 
 ## SideWinder GamePad chain framing
@@ -62,6 +64,20 @@ Only the FFB Pro and FFB Wheel profiles select a force-feedback backend. Precisi
 
 The FFB Pro and Wheel use separate USB PID report/descriptor configurations and separate backend translations. Keep their code paths independent when extending the GamePad or Precision Pro input paths.
 
+## Runtime behavior
+
+**Link quality.** Every frame handled by the PIO interrupt is valid or invalid. A leaky bucket (invalid +3, valid -1) flags the link bad above roughly 25% invalid frames. Frames only count as fresh while the link is good. Wheel frames where every line reads the same level, and FFB Pro frames that fail parity once a controller has proven its frames pass, are treated as invalid; this is what an unplugged port reads.
+
+**Unplug.** With no fresh frame for 0.5 s the HID report is neutral (buttons and hat released, X/Y centered). After 2 s (`SIDEWIBER_DISCONNECT_MS`), and a 150 ms confirmation, the device detaches from USB and restarts into full discovery. This is gated on having seen a valid frame since boot so a controller that never worked cannot cause a restart loop. Timestamps shared with the interrupt are aged with `sw_age_us()`, which cannot wrap when the interrupt updates the stamp mid-read.
+
+**Host gone.** On USB suspend the backend sends Stop All; on unmount it discards queued traffic and resets the device (FFB Pro) or sends Stop All (Wheel). Remote wakeup fires only on a new button, hat or direction press.
+
+**FFB queue.** `ffb_transport_enqueue_coalesced()` lets a newer parameter update overwrite an older, still-unsent message for the same effect and parameter. Any plain enqueue (define, start, stop, free, reset) is an ordering barrier, and a message already leaving the UART is never modified.
+
+**Watchdog.** Enabled before discovery and fed in both main loops; the longest blocking step is the 0.4 s FFB Pro handshake.
+
+**Report hand-off.** The interrupt writes the live report under a sequence counter; the USB task retries a copy that overlapped an update.
+
 ## Build-time options
 
 | CMake option | Purpose |
@@ -73,5 +89,8 @@ The FFB Pro and Wheel use separate USB PID report/descriptor configurations and 
 | `SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC=ON` | Early CDC-only serial monitor (`CAFE:400A`) |
 | `SIDEWIBER_FFP_RISING_EDGE_READER=ON` | Select the tested FFB Pro rising-edge runtime reader |
 | `SIDEWIBER_WHEEL_RISING_EDGE_READER=ON` | Select the tested Wheel rising-edge runtime reader |
+| `SIDEWIBER_WATCHDOG`, `SIDEWIBER_RESTART_ON_DISCONNECT` | Both ON by default; see Runtime behavior |
+| `SIDEWIBER_DEBUG_SERIAL=ON` | Add a USB serial port to the FFB Pro, Wheel and Precision Pro |
+| `SIDEWIBER_FFP_RUNTIME_PARITY`, `SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE` | Experimental, OFF by default |
 
 Use a new build directory after changing options. Both diagnostic personalities must be OFF for the production HID firmware.

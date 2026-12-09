@@ -38,6 +38,15 @@ uint16_t ffb_transport_occupancy(void) { return 0u; }
 uint32_t ffb_transport_dropped(void) { return dropped_count; }
 void ffb_transport_init(void) { message_count = 0u; dropped_count = 0u; }
 void ffb_transport_task(void) {}
+static unsigned discard_calls;
+void ffb_transport_discard_pending(void) { ++discard_calls; }
+bool ffb_transport_enqueue_coalesced(const uint8_t *data, size_t length, uint32_t key)
+{
+    (void)key;
+    return ffb_transport_enqueue(data, length);
+}
+static uint32_t mock_now_ms;
+uint32_t ffb_transport_now_ms(void) { return mock_now_ms; }
 
 int main(void)
 {
@@ -114,6 +123,37 @@ int main(void)
     ffb_backend_device_ready();
     assert(message_count == before_unsupported); /* GamePad also input-only */
 
-    puts("ffb-backend tests: PASS (real FFP engine + MIDI; PP/GamePad fail-safe input-only)");
+    /* Host-gone safety: input-only profiles never emit anything. */
+    {
+        size_t quiet = message_count;
+        ffb_backend_host_suspended();
+        ffb_backend_host_detached();
+        assert(message_count == quiet && discard_calls == 0u);
+    }
+
+    /* FFB Pro: suspend stops playing effects but keeps device state. */
+    assert(ffb_backend_select(DEVICE_PROFILE_SIDEWINDER_FFP));
+    message_count = 0u;
+    ffb_backend_set_feature(REPORT_ID_FEATURE_CREATE_NEW_EFFECT,
+                            create_sine, sizeof create_sine);
+    assert(message_count == 1u);
+    ffb_backend_host_suspended();
+    assert(discard_calls == 0u);              /* nothing thrown away */
+    assert(message_count == 2u);
+    assert(messages[1].length == 2u && messages[1].data[0] == 0xc5u &&
+           messages[1].data[1] == 0x06u);     /* C5 06 = Stop All */
+
+    /* FFB Pro: detach discards queued traffic and resets the device, and the
+     * effect allocator is back in sync with the freshly reset device. */
+    ffb_backend_host_detached();
+    assert(discard_calls == 1u);
+    assert(message_count == 4u);
+    assert(messages[2].data[0] == 0xc5u && messages[2].data[1] == 0x01u); /* Reset */
+    assert(messages[3].data[0] == 0xc5u && messages[3].data[1] == 0x06u); /* Stop all/auto-centre off */
+    assert(ffb_backend_get_feature(REPORT_ID_FEATURE_BLOCK_LOAD,
+                                   feature, sizeof feature) == 4u);
+    assert(feature[2] == 39u);                /* all 39 effect slots free again */
+
+    puts("ffb-backend tests: PASS (real FFP engine + MIDI; PP/GamePad fail-safe input-only; host suspend/detach safety)");
     return 0;
 }
