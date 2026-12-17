@@ -52,7 +52,7 @@ assert "(void)sample_mode" in pp_start
 assert "start_selected_device(DEVICE_PROFILE_PRECISION_PRO, 3u, 0u)" in normalized_main
 assert "precision3_packet:\n    set pins, 1 [31]\n    nop [7]\n    set pins, 0\n    set x, 15\n    wait 1 gpio 3" in extra_code
 assert "precision1_packet:\n    set pins, 1 [31]\n    nop [7]\n    set pins, 0\n    set x, 31\n    wait 1 gpio 3" in extra_code
-assert "pull block\n    mov y, osr\ngamepad_packet:\n    mov x, y\n    set pins, 1 [19]\n    set pins, 0\n    wait 1 gpio 3" in extra_code
+assert "pull block\n    mov y, osr\n    pull block\ngamepad_packet:\n    mov x, y\n    set pins, 1 [19]\n    set pins, 0\n    wait 1 gpio 3" in extra_code
 assert "pio_sm_put_blocking(gameport_pio, gameport_sm,\n                                (uint32_t)(stream_sample_count - 1u))" in main
 assert "stream_sample_count = (uint16_t)(((sample_mode == 3u) ? 5u : 15u) *\n                                             gamepad_count)" in main
 assert "profile == DEVICE_PROFILE_GAMEPAD || profile == DEVICE_PROFILE_PRECISION_PRO" in normalized_main

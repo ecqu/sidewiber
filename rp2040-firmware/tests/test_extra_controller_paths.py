@@ -19,8 +19,11 @@ for name, count in (("read_precision_3bit", "set x, 15"),
     assert count in pio
 assert pio.count("push block") == 5  # PP 3-bit: one; PP 1-bit: two; each GamePad mode: one
 assert pio.count("mov isr, null") == 5
-assert pio.count("irq wait 0") == 4
-assert pio.count("nop [31]") == 12  # three cooldown instructions per reader
+code_only = "\n".join(l.split(";", 1)[0] for l in pio.splitlines())
+assert code_only.count("irq nowait 0") == 4   # packet IRQ is raised at the final edge
+assert code_only.count("wait 0 irq 0") == 4   # next trigger waits for the CPU/DMA to finish
+assert "irq wait 0" not in code_only
+assert "nop [31]" not in code_only            # the fixed 3 ms cooldown is gone
 # Each separately loaded PIO program must fit the RP2040's 32-instruction RAM.
 program_counts = {}
 current = None
@@ -41,25 +44,23 @@ assert set(program_counts) == {"read_precision_3bit", "read_precision_1bit", "re
 assert all(count <= 32 for count in program_counts.values()), program_counts
 assert "precision3_packet:" in pio and "precision1_packet:" in pio
 assert pio.count("set pins, 1 [31]") == 2
-assert pio.count("nop [7]") == 2
+# Each reader has one 20us-pulse `nop [7]` (PP only) plus one gap-loop `nop [7]`.
+assert code_only.count("nop [7]") == 6
 assert "set pins, 0" in pio
-# The PP cooldown uses two nested loops because PIO SET immediates are
-# limited to five bits (0..31). Each inner loop is 31 * 97 cycles; include
-# SET X / JMP Y-- overhead plus initial SET Y and final packet jump.
-assert pio.count("set y, 1") == 2
-assert pio.count("set x, 30") == 2
-assert "jmp y-- precision3_cooldown_outer" in pio
-assert "jmp y-- precision1_cooldown_outer" in pio
-assert "set x, 61" not in pio
-pp_cooldown_cycles = 1 + 2 * (1 + 31 * 97 + 1) + 1
-assert pp_cooldown_cycles == 6020
-assert abs((pp_cooldown_cycles / 2000000.0) - 0.00301) < 1e-12
+# The retrigger gap is a configurable loop: its count is handed over once and
+# kept in the OSR (`mov x, osr` restarts the loop for every packet).
+for gap in ("precision3_gap", "precision1_gap", "gamepad_gap", "gamepad1_gap"):
+    assert f"{gap}:\n    nop [7]\n    jmp x-- {gap}\n    wait 0 irq 0" in pio, gap
+assert code_only.count("mov x, osr") == 4
+assert code_only.count("pull block") == 6   # PP: one each; GamePad: count then gap word
+assert "set y, 1" not in pio and "set x, 30" not in pio
 assert abs((40 / 2000000.0) - 0.000020) < 1e-12  # 20us PP trigger pulse
-assert 'pico_set_program_version(sidewiber "0.5.6")' in cmake
+assert 'pico_set_program_version(sidewiber "0.5.7")' in cmake
 assert "sm_config_set_in_shift(&c, true, false, 32)" in pio
 assert "sm_config_set_fifo_join(&c, fifo_join)" in pio
-assert "read_precision_3bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_RX" in pio
-assert "read_precision_1bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_RX" in pio
+assert "read_precision_3bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
+assert "read_precision_1bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
+assert "PIO_FIFO_JOIN_RX" not in pio  # TX carries the one-time gap word
 assert "read_gamepad_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
 assert "read_gamepad_1bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
 

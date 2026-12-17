@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.7 — Faster GamePort polling, HID reports on fresh frames
+
+- GamePort poll rate: every PIO reader (FFB Pro, Wheel, Precision Pro, GamePad) used to idle a fixed 2.1 ms (FFP/Wheel), 3.0 ms (PP) or 3.1 ms (GamePad) after each packet, copied from Necroware's conservative cooldown, and only started counting after the CPU had handled the packet. That alone capped polling at about 300-480 Hz. The idle is now a minimum time counted from the packet's final clock edge, set at build time per device with `SIDEWIBER_RETRIGGER_US_FFP`, `_WHEEL`, `_GAMEPAD` and `_PP` (defaults 700, 700, 700 and 1700 us); `SIDEWIBER_RETRIGGER_US` covers every device without its own value. Measured on hardware: FFB Pro and Wheel work at 350 us and fail (enumeration loop) at 250 us; GamePad and a 2-pad chain work at 250 us; Precision Pro fails at 350-1000 us, runs jittery at 1200 us, and is usable from 1300 us; its packet takes about 300 us, so its default of 1700 us polls at about 500 Hz, half of the others. The measured limits are listed in `config.h`. USB reports stay capped at 1000/s, so there is no need to go below about 700 us.
+- The packet IRQ is raised at the final edge (`irq nowait`), and before the next trigger the PIO waits for the CPU/DMA to finish with the packet (`wait 0 irq 0`), so a slow handler delays the next poll instead of desynchronising it.
+- The gap loop count is handed to each PIO program once through the TX FIFO. The FFP, Wheel and Precision Pro readers no longer join the FIFOs into one 8-word RX (the GamePad readers already used 4+4); FFP/Wheel need two words per packet and the PP/GamePad streams are drained by DMA.
+- HID reports are now sent when a new valid packet has arrived, the stale flag changed, the filtered output changed, or the host just (re)started listening, instead of being repeated every USB frame. The input filter's timers assume a call rate of about 1 kHz, so it is stepped on a fixed 1 ms tick regardless of the packet rate.
+- Debug serial: the STAT line gains `rep/s` (HID reports actually sent) and `period[min/avg/max us]` (time between packets over the last interval), and an `EVT ... retrigger gap` line shows the configured value at start.
+- New `tools/pio_gap_sim.py` runs the assembled PIO programs against a simulated controller and CPU and checks gap, word counts and handshake (`python3 tools/pio_gap_sim.py build-0.5.7`).
+
 ## 0.5.6 — Wheel effects no longer grow in force
 
 - Documentation rewritten: README, Wheel force-feedback reference (replaces the step-by-step development notes), architecture runtime behavior, FFB Pro and diagnostics notes.

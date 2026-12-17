@@ -8,7 +8,15 @@
 ; Each reader signals PIO IRQ 0 after a complete packet and waits for the CPU
 ; to re-arm DMA and clear the IRQ. The trigger remains an output.
 
+; Retrigger gap (0.5.7): the CPU hands over one word before the SM runs, the
+; loop count of the gap below. The gap is counted from the packet's final
+; clock edge (minimum time before the device is triggered again) and is set at
+; build time with SIDEWIBER_RETRIGGER_US. The gap loop is 9 PIO cycles per
+; iteration (nop [7] + jmp). The result IRQ is raised immediately at the final
+; edge instead of after the CPU has handled it; `wait 0 irq 0` then makes sure
+; the CPU has consumed the packet before the next trigger.
 .program read_precision_3bit
+    pull block                ; retrigger gap loop count -> OSR (kept for every packet)
 precision3_packet:
     set pins, 1 [31]          ; 16us at 2MHz
     nop [7]                  ; another 4us: preserve the 20us pulse
@@ -22,21 +30,16 @@ precision3_sample:
     push block
     mov isr, null
     jmp x-- precision3_sample
-    irq wait 0
-    ; PIO SET immediates are limited to 0..31. Use two 31-iteration
-    ; inner loops to retain the approximately 3ms trigger-low cooldown.
-    set y, 1
-precision3_cooldown_outer:
-    set x, 30
-precision3_cooldown:
-    nop [31]
-    nop [31]
-    nop [31]
-    jmp x-- precision3_cooldown
-    jmp y-- precision3_cooldown_outer
+    irq nowait 0
+    mov x, osr                ; Minimum time from the final clock edge to next trigger
+precision3_gap:
+    nop [7]
+    jmp x-- precision3_gap
+    wait 0 irq 0              ; CPU/DMA has consumed the packet
     jmp precision3_packet
 
 .program read_precision_1bit
+    pull block                ; retrigger gap loop count -> OSR (kept for every packet)
 precision1_packet:
     set pins, 1 [31]          ; 16us at 2MHz
     nop [7]                  ; another 4us: preserve the 20us pulse
@@ -58,23 +61,18 @@ precision1_sample_last16:
     push block
     mov isr, null
     jmp x-- precision1_sample_last16
-    irq wait 0
-    ; PIO SET immediates are limited to 0..31. Use two 31-iteration
-    ; inner loops to retain the approximately 3ms trigger-low cooldown.
-    set y, 1
-precision1_cooldown_outer:
-    set x, 30
-precision1_cooldown:
-    nop [31]
-    nop [31]
-    nop [31]
-    jmp x-- precision1_cooldown
-    jmp y-- precision1_cooldown_outer
+    irq nowait 0
+    mov x, osr                ; Minimum time from the final clock edge to next trigger
+precision1_gap:
+    nop [7]
+    jmp x-- precision1_gap
+    wait 0 irq 0              ; CPU/DMA has consumed the packet
     jmp precision1_packet
 
 .program read_gamepad
     pull block                ; CPU supplies total chain sample_count - 1 once
     mov y, osr                ; retain count across every packet
+    pull block                ; then the retrigger gap loop count (stays in OSR)
 gamepad_packet:
     mov x, y                  ; restore inclusive sample counter each cycle
     set pins, 1 [19]
@@ -87,13 +85,12 @@ gamepad_sample:
     push block
     mov isr, null
     jmp x-- gamepad_sample
-    irq wait 0
-    set x, 31
-gamepad_cooldown:
-    nop [31]
-    nop [31]
-    nop [31]
-    jmp x-- gamepad_cooldown
+    irq nowait 0
+    mov x, osr                ; Minimum time from the final clock edge to next trigger
+gamepad_gap:
+    nop [7]
+    jmp x-- gamepad_gap
+    wait 0 irq 0              ; CPU/DMA has consumed the packet
     jmp gamepad_packet
 
 ; Compatibility path for controllers/hosts reporting the chain as one data
@@ -102,6 +99,7 @@ gamepad_cooldown:
 .program read_gamepad_1bit
     pull block                ; CPU supplies total chain sample_count - 1 once
     mov y, osr                ; retain count across every packet
+    pull block                ; then the retrigger gap loop count (stays in OSR)
 gamepad1_packet:
     mov x, y                  ; restore inclusive sample counter each cycle
     set pins, 1 [19]
@@ -114,13 +112,12 @@ gamepad1_sample:
     push block
     mov isr, null
     jmp x-- gamepad1_sample
-    irq wait 0
-    set x, 31
-gamepad1_cooldown:
-    nop [31]
-    nop [31]
-    nop [31]
-    jmp x-- gamepad1_cooldown
+    irq nowait 0
+    mov x, osr                ; Minimum time from the final clock edge to next trigger
+gamepad1_gap:
+    nop [7]
+    jmp x-- gamepad1_gap
+    wait 0 irq 0              ; CPU/DMA has consumed the packet
     jmp gamepad1_packet
 
 % c-sdk {
@@ -135,8 +132,8 @@ static void read_extra_controllers_common_init(
     sm_config_set_set_pins(&c, pin_trigger, 1);
     sm_config_set_in_pins(&c, pin_d0);
     sm_config_set_in_shift(&c, true, false, 32);
-    /* Precision Pro uses all eight RX entries. GamePad also needs TX for its
-     * one-time dynamic sample-count handoff, so it must keep both 4-word FIFOs. */
+    /* All readers keep both 4-word FIFOs: TX carries the one-time retrigger
+     * gap (and, for GamePad, the chain sample count); DMA drains RX. */
     sm_config_set_fifo_join(&c, fifo_join);
 
     pio_gpio_init(pio, pin_trigger);
@@ -161,7 +158,7 @@ void read_precision_3bit_program_init(
     read_extra_controllers_common_init(pio, sm, offset, freq,
                                        pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
                                        read_precision_3bit_program_get_default_config(offset),
-                                       PIO_FIFO_JOIN_RX);
+                                       PIO_FIFO_JOIN_NONE);
 }
 
 void read_precision_1bit_program_init(
@@ -171,7 +168,7 @@ void read_precision_1bit_program_init(
     read_extra_controllers_common_init(pio, sm, offset, freq,
                                        pin_trigger, pin_clk, pin_d0, pin_d1, pin_d2,
                                        read_precision_1bit_program_get_default_config(offset),
-                                       PIO_FIFO_JOIN_RX);
+                                       PIO_FIFO_JOIN_NONE);
 }
 
 void read_gamepad_program_init(

@@ -16,6 +16,7 @@
 #include "hardware/watchdog.h"
 #include "tusb.h"
 #include "link_timing.h"
+#include "retrigger_gap.h"
 #include "debug_serial.h"
 
 #if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
@@ -66,6 +67,11 @@ static bool wheel_backend_notified;
  * lets hid_task() stop reporting held inputs once the controller goes silent. */
 static volatile uint32_t report_seq;
 static volatile uint32_t last_frame_us;
+/* Bumped for every valid packet. hid_task() sends a HID report only when this
+ * has moved (or the stale flag or the filtered output changed), so the USB
+ * report rate follows the real GamePort poll rate instead of a fixed 1 kHz of
+ * repeated reports. */
+static volatile uint32_t report_fresh;
 #define SW_INPUT_STALE_US 500000u
 
 /* Leaky-bucket link quality. A healthy controller occasionally produces a bad
@@ -194,7 +200,7 @@ static void serial_diag_task(void)
 
     const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     if (!serial_diag_banner_sent) {
-        serial_diag_writef("# Sidewiber 0.5.6 AUTO DISCOVERY\r\n");
+        serial_diag_writef("# Sidewiber 0.5.7 AUTO DISCOVERY\r\n");
         serial_diag_writef("# CSV: uptime_ms,profile,event,scans,normal_done,classifications,normal_n,id_n,candidate,mode,stage,digital_mode_sent,probe_active,probe_id,probe_count,sm_enabled,pc,rx_fifo,tx_fifo,clk,trig,raw3,d0,runtime_packets,runtime_valid,runtime_invalid,gp_buttons,gp_x,gp_y\r\n");
         serial_diag_banner_sent = true;
     }
@@ -489,6 +495,8 @@ static inline void report_write_end(bool valid)
         last_frame_us = time_us_32();
         input_frames_seen = true;
     }
+    if (valid)
+        ++report_fresh;
     ++report_seq;
 }
 
@@ -568,6 +576,8 @@ static void joystick_read_irq(void)
     const uint sm = gameport_sm;
     device_profile_t profile = device_profile_get();
     bool valid = false;
+
+    DBG_FRAME(time_us_32());
 
     /* Precision Pro and the classic GamePad use per-sample DMA capture. Both
      * Precision Pro transport modes are sampled after rising clock edges,
@@ -767,27 +777,65 @@ static void connection_task(void)
 }
 #endif
 
+#if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
 static void hid_task(void)
 {
-#if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
-    if (!usb_started)
-        return;
-    if (tud_suspended()) {
-        suspended_wake_task();
-        return;
-    }
-    wake_baseline_valid = false;
-#else
     if (!usb_started || tud_suspended()) {
         if (usb_started && tud_suspended())
             tud_remote_wakeup();
         return;
     }
-#endif
-#if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
-    sidewiber_report_t cur;
-    sidewiber_report_t pads[4];
-    report_snapshot(&cur, pads);
+    if (!tud_hid_ready())
+        return;
+
+    uint8_t snapshot[AUTO_DIAG_REPORT_SIZE] = {0};
+    /* The complete report is latched at classification time so its stage,
+     * flags, counts and raw packet always refer to the same scan. */
+    if (diagnostic_snapshot_valid)
+        memcpy(snapshot, diagnostic_snapshot_cache, sizeof(snapshot));
+    (void)tud_hid_n_report(0x00, REPORT_ID_INPUT_JOYSTICK,
+                           snapshot, AUTO_DIAG_REPORT_SIZE);
+}
+#else
+/* Fresh-frame HID reporting. A report goes out when a new valid packet has
+ * arrived, the stale flag flipped, the filtered output changed, or the host
+ * has just (re)started listening - never as a blind repeat of old data.
+ * input_filter counts calls (its timers assume about 1 kHz), so it is stepped
+ * on a fixed 1 ms tick, independent of the packet rate and of USB readiness. */
+#define SW_HID_TICK_US 1000u
+static uint32_t hid_sent_fresh[4];
+static bool     hid_sent_stale[4];
+static bool     hid_sent_valid[4];   /* false: the host must be sent a report */
+static uint8_t  hid_sent_data[SIDEWIBER_REPORT_SIZE];
+static uint8_t  hid_pending_data[SIDEWIBER_REPORT_SIZE];
+static uint32_t hid_pending_fresh;
+static bool     hid_pending_stale;
+static bool     hid_pending;
+static uint32_t hid_tick_us;
+
+/* Suspend, unplug or a fresh enumeration: whatever the host last saw is gone,
+ * so the next pass must send the current state even if nothing changed. */
+static void hid_invalidate_sent(void)
+{
+    memset(hid_sent_valid, 0, sizeof(hid_sent_valid));
+    hid_pending = false;
+}
+
+static void hid_task(void)
+{
+    if (!usb_started)
+        return;
+    if (tud_suspended()) {
+        hid_invalidate_sent();
+        suspended_wake_task();
+        return;
+    }
+    wake_baseline_valid = false;
+    if (!tud_ready()) {
+        hid_invalidate_sent();
+        return;
+    }
+
     const bool stale = input_is_stale();
 #if defined(SIDEWIBER_DEBUG_SERIAL)
     {
@@ -798,11 +846,29 @@ static void hid_task(void)
         }
     }
 #endif
+    /* Read the packet counter before the snapshot: a packet that lands in
+     * between makes the counter look older than the data, which only causes
+     * one extra report, never a missed one. */
+    const uint32_t fresh = report_fresh;
+    __dmb();
+
     if (device_profile_get() == DEVICE_PROFILE_GAMEPAD) {
         const uint8_t gamepad_count = device_profile_get_gamepad_count();
-        for (uint8_t pad = 0u; pad < gamepad_count; ++pad) {
+        bool need[4] = { false, false, false, false };
+        bool any = false;
+        for (uint8_t pad = 0u; pad < gamepad_count && pad < 4u; ++pad) {
+            need[pad] = !hid_sent_valid[pad] || hid_sent_fresh[pad] != fresh ||
+                        hid_sent_stale[pad] != stale;
+            any = any || need[pad];
+        }
+        if (!any)
+            return;
+        sidewiber_report_t cur;
+        sidewiber_report_t pads[4];
+        report_snapshot(&cur, pads);
+        for (uint8_t pad = 0u; pad < gamepad_count && pad < 4u; ++pad) {
             uint8_t pad_snapshot[SIDEWIBER_REPORT_SIZE];
-            if (!tud_hid_n_ready(pad))
+            if (!need[pad] || !tud_hid_n_ready(pad))
                 continue;
             if (stale) { /* controller gone silent: release everything */
                 pads[pad].buttons = 0u;
@@ -810,40 +876,62 @@ static void hid_task(void)
                 pads[pad].y = 511u;
             }
             input_filter_make_gamepad_snapshot(&pads[pad], pad_snapshot);
-            (void)tud_hid_n_report(pad, REPORT_ID_INPUT_JOYSTICK,
-                                   pad_snapshot, SIDEWIBER_REPORT_SIZE);
+            if (tud_hid_n_report(pad, REPORT_ID_INPUT_JOYSTICK,
+                                 pad_snapshot, SIDEWIBER_REPORT_SIZE)) {
+                hid_sent_fresh[pad] = fresh;
+                hid_sent_stale[pad] = stale;
+                hid_sent_valid[pad] = true;
+                DBG_INC(reports);
+            }
         }
         return;
     }
-#endif
-    if (!tud_hid_ready())
-        return;
 
-#if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
-    uint8_t snapshot[AUTO_DIAG_REPORT_SIZE] = {0};
-    /* The complete report is latched at classification time so its stage,
-     * flags, counts and raw packet always refer to the same scan. */
-    if (diagnostic_snapshot_valid)
-        memcpy(snapshot, diagnostic_snapshot_cache, sizeof(snapshot));
-#else
-    uint8_t snapshot[SIDEWIBER_REPORT_SIZE];
-    if (stale) { /* release buttons/hat and recentre the stick; leave pedals */
-        cur.buttons = 0u;
-        cur.hat = 0u;
-        cur.x = 512u;
-        if (device_profile_get() != DEVICE_PROFILE_SIDEWINDER_WHEEL)
-            cur.y = 512u;
+    /* Single-interface devices (FFP, Wheel, Precision Pro). */
+    const uint32_t now = time_us_32();
+    const uint32_t since_tick = (uint32_t)(now - hid_tick_us);
+    if (since_tick >= SW_HID_TICK_US) {
+        hid_tick_us = (since_tick >= 5u * SW_HID_TICK_US) ?
+                      now : hid_tick_us + SW_HID_TICK_US;
+
+        sidewiber_report_t cur;
+        sidewiber_report_t pads[4];
+        report_snapshot(&cur, pads);
+        uint8_t snapshot[SIDEWIBER_REPORT_SIZE];
+        if (stale) { /* release buttons/hat and recentre the stick; leave pedals */
+            cur.buttons = 0u;
+            cur.hat = 0u;
+            cur.x = 512u;
+            if (device_profile_get() != DEVICE_PROFILE_SIDEWINDER_WHEEL)
+                cur.y = 512u;
+        }
+        input_filter_make_snapshot_for_profile(&cur, snapshot, device_profile_get());
+
+        if (!hid_sent_valid[0] || hid_sent_fresh[0] != fresh ||
+            hid_sent_stale[0] != stale ||
+            memcmp(snapshot, hid_sent_data, sizeof(snapshot)) != 0) {
+            memcpy(hid_pending_data, snapshot, sizeof(snapshot));
+            hid_pending_fresh = fresh;
+            hid_pending_stale = stale;
+            hid_pending = true;
+        } else {
+            hid_pending = false;
+        }
     }
-    input_filter_make_snapshot_for_profile(&cur, snapshot, device_profile_get());
-#endif
-#if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
-    (void)tud_hid_n_report(0x00, REPORT_ID_INPUT_JOYSTICK,
-                           snapshot, AUTO_DIAG_REPORT_SIZE);
-#else
-    (void)tud_hid_n_report(0x00, REPORT_ID_INPUT_JOYSTICK,
-                           snapshot, SIDEWIBER_REPORT_SIZE);
-#endif
+
+    if (!hid_pending || !tud_hid_ready())
+        return;
+    if (tud_hid_n_report(0x00, REPORT_ID_INPUT_JOYSTICK,
+                         hid_pending_data, SIDEWIBER_REPORT_SIZE)) {
+        memcpy(hid_sent_data, hid_pending_data, sizeof(hid_sent_data));
+        hid_sent_fresh[0] = hid_pending_fresh;
+        hid_sent_stale[0] = hid_pending_stale;
+        hid_sent_valid[0] = true;
+        hid_pending = false;
+        DBG_INC(reports);
+    }
 }
+#endif
 
 #if !defined(SIDEWIBER_AUTO_DIAGNOSTIC)
 static void run_ffp_handshake(void)
@@ -913,6 +1001,9 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
         read_joystick_program_init(gameport_pio, gameport_sm, offset, 1000000u,
                                    PIN_TRIGGER, PIN_CLK, PIN_D0, PIN_D1, PIN_D2);
 #endif
+        pio_sm_put_blocking(gameport_pio, gameport_sm,
+                            sw_gap_count(SIDEWIBER_RETRIGGER_US_FFP, 1000000u));
+        DBG_LOG("EVT FFP retrigger gap %u us", (unsigned)SIDEWIBER_RETRIGGER_US_FFP);
     } else if (profile == DEVICE_PROFILE_SIDEWINDER_WHEEL) {
 #if defined(SIDEWIBER_WHEEL_RISING_EDGE_READER)
         uint offset = pio_add_program(gameport_pio, &read_wheel_rising_program);
@@ -923,6 +1014,9 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
         read_wheel_program_init(gameport_pio, gameport_sm, offset, 1000000u,
                                 PIN_TRIGGER, PIN_CLK, PIN_D0, PIN_D1, PIN_D2);
 #endif
+        pio_sm_put_blocking(gameport_pio, gameport_sm,
+                            sw_gap_count(SIDEWIBER_RETRIGGER_US_WHEEL, 1000000u));
+        DBG_LOG("EVT Wheel retrigger gap %u us", (unsigned)SIDEWIBER_RETRIGGER_US_WHEEL);
     } else if (profile == DEVICE_PROFILE_PRECISION_PRO) {
         /* The discovery packet is captured BEFORE Necroware's readID() trigger
          * exchange. Its length can be 48 samples at cold start, but that does
@@ -940,6 +1034,10 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
         read_precision_3bit_program_init(gameport_pio, gameport_sm, offset,
                                          2000000u, PIN_TRIGGER, PIN_CLK,
                                          PIN_D0, PIN_D1, PIN_D2);
+        pio_sm_put_blocking(gameport_pio, gameport_sm,
+                            sw_gap_count(SIDEWIBER_RETRIGGER_US_PP, 2000000u));
+        DBG_LOG("EVT Precision Pro retrigger gap %u us",
+                (unsigned)SIDEWIBER_RETRIGGER_US_PP);
         pio_sm_set_pins_with_mask(gameport_pio, gameport_sm, 0u,
                                   (1u << PIN_TRIGGER));
         busy_wait_us(3000u);
@@ -968,6 +1066,11 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
             /* PIO's inclusive jmp x-- loop receives total sample_count - 1. */
             pio_sm_put_blocking(gameport_pio, gameport_sm,
                                 (uint32_t)(stream_sample_count - 1u));
+            /* Second word: retrigger gap loop count (see read_gamepad). */
+            pio_sm_put_blocking(gameport_pio, gameport_sm,
+                                sw_gap_count(SIDEWIBER_RETRIGGER_US_GAMEPAD, 1000000u));
+            DBG_LOG("EVT GamePad retrigger gap %u us",
+                    (unsigned)SIDEWIBER_RETRIGGER_US_GAMEPAD);
         } else {
             return false;
         }

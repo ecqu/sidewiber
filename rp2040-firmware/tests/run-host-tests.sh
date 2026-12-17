@@ -134,3 +134,7 @@ python3 "$ROOT/tests/test_watchdog_wiring.py"
 
 python3 "$ROOT/tests/test_disconnect_wiring.py"
 python3 "$ROOT/tests/test_ffp_parity_trust.py"
+
+"$CC" $CFLAGS "$ROOT/tests/test_retrigger_gap.c" -o "$BUILD/test_retrigger_gap"
+"$BUILD/test_retrigger_gap"
+python3 "$ROOT/tests/test_retrigger_wiring.py"

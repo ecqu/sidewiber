@@ -7,7 +7,7 @@
 3. `sidewinder_detect.c` classifies the packet length and uses the ID exchange when needed to disambiguate models.
 4. A profile-specific validator must accept the packet before the firmware commits a supported profile.
 5. The selected runtime reader and USB descriptors are configured, then TinyUSB is initialized.
-6. The main loop polls the selected runtime reader and sends the matching HID report(s).
+6. The PIO reader polls the controller on its own (trigger, 16 or more clocks, then a configurable idle of `SIDEWIBER_RETRIGGER_US` counted from the final clock edge, then the next trigger). The main loop sends the matching HID report(s) whenever a new valid packet, a stale-flag change or a filtered-output change is pending, not on a fixed schedule.
 
 Invalid or unsupported controllers remain unenumerated. The FreeStyle Pro identification path is intentionally fail-closed until a matching input/USB implementation exists.
 
@@ -19,6 +19,7 @@ Invalid or unsupported controllers remain unenumerated. The FreeStyle Pro identi
 | `sidewinder_detect.c/.h` | Packet-length/model classification and identification validation |
 | `device_profile.c/.h` | Active controller profile and chained GamePad count |
 | `input_device.c/.h` | Controller-specific packet decoding, including per-pad checksum and axes/buttons |
+| `retrigger_gap.h` | Converts the retrigger gap in microseconds into the PIO gap-loop count |
 | `input_filter.c/.h` | FFB Pro/Wheel report smoothing and snapshot generation |
 | `usb_descriptors.c` | Runtime-selected USB device, configuration, interface and string descriptors |
 | `usb_profile_descriptors_*.c` | Profile-specific HID/USB descriptor sets |

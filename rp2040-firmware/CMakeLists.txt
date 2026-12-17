@@ -31,6 +31,25 @@ option(SIDEWIBER_FFP_RISING_EDGE_READER
        "Use the experimental Necroware rising-edge FFB Pro runtime reader" OFF)
 option(SIDEWIBER_WHEEL_RISING_EDGE_READER
        "Use the experimental Necroware rising-edge Wheel runtime reader" OFF)
+# Minimum idle time between a packet's final clock edge and the next trigger.
+# This is the main limit on the GamePort poll rate (0.5.6 used 2.1-3.1 ms).
+# The per-device values (FFP, WHEEL, PP, GAMEPAD) set one device each;
+# SIDEWIBER_RETRIGGER_US, when not empty, covers the devices without their own.
+# With nothing given, config.h holds the defaults (known limits are noted there). Values are microseconds (resolution 9 PIO cycles).
+set(SIDEWIBER_RETRIGGER_US "" CACHE STRING "Retrigger gap for every device without its own value, in microseconds (empty = the per-device defaults in config.h)")
+set(SIDEWIBER_RETRIGGER_US_FFP "" CACHE STRING "Retrigger gap override for the FFB Pro (empty = SIDEWIBER_RETRIGGER_US)")
+set(SIDEWIBER_RETRIGGER_US_WHEEL "" CACHE STRING "Retrigger gap override for the FFB Wheel (empty = SIDEWIBER_RETRIGGER_US)")
+set(SIDEWIBER_RETRIGGER_US_PP "" CACHE STRING "Retrigger gap override for the Precision Pro (empty = SIDEWIBER_RETRIGGER_US)")
+set(SIDEWIBER_RETRIGGER_US_GAMEPAD "" CACHE STRING "Retrigger gap override for classic GamePads (empty = SIDEWIBER_RETRIGGER_US)")
+foreach(_sw_gap SIDEWIBER_RETRIGGER_US SIDEWIBER_RETRIGGER_US_FFP SIDEWIBER_RETRIGGER_US_WHEEL
+                SIDEWIBER_RETRIGGER_US_PP SIDEWIBER_RETRIGGER_US_GAMEPAD)
+    if(NOT "${${_sw_gap}}" STREQUAL "" AND NOT "${${_sw_gap}}" MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "${_sw_gap} must be a whole number of microseconds")
+    endif()
+    if(NOT "${${_sw_gap}}" STREQUAL "" AND "${${_sw_gap}}" GREATER 100000)
+        message(FATAL_ERROR "${_sw_gap} must be at most 100000 us")
+    endif()
+endforeach()
 string(TOUPPER "${SIDEWIBER_INPUT_PROFILE}" SIDEWIBER_INPUT_PROFILE_NORMALIZED)
 if(NOT SIDEWIBER_INPUT_PROFILE_NORMALIZED STREQUAL "AUTO" AND
    NOT SIDEWIBER_INPUT_PROFILE_NORMALIZED STREQUAL "FFP" AND
@@ -91,6 +110,17 @@ elseif(SIDEWIBER_INPUT_PROFILE_NORMALIZED STREQUAL "WHEEL")
 else()
     message(STATUS "Sidewiber profile: automatic SideWinder identification; USB enumeration delayed")
 endif()
+
+if(NOT "${SIDEWIBER_RETRIGGER_US}" STREQUAL "")
+    target_compile_definitions(sidewiber PRIVATE SIDEWIBER_RETRIGGER_US=${SIDEWIBER_RETRIGGER_US}u)
+endif()
+foreach(_sw_dev FFP WHEEL PP GAMEPAD)
+    if(NOT "${SIDEWIBER_RETRIGGER_US_${_sw_dev}}" STREQUAL "")
+        target_compile_definitions(sidewiber PRIVATE
+            SIDEWIBER_RETRIGGER_US_${_sw_dev}=${SIDEWIBER_RETRIGGER_US_${_sw_dev}}u)
+    endif()
+endforeach()
+message(STATUS "Retrigger gap (empty = default from config.h): all=[${SIDEWIBER_RETRIGGER_US}] FFP=[${SIDEWIBER_RETRIGGER_US_FFP}] WHEEL=[${SIDEWIBER_RETRIGGER_US_WHEEL}] PP=[${SIDEWIBER_RETRIGGER_US_PP}] GAMEPAD=[${SIDEWIBER_RETRIGGER_US_GAMEPAD}]")
 
 if(SIDEWIBER_WATCHDOG)
     target_compile_definitions(sidewiber PRIVATE SIDEWIBER_WATCHDOG=1
@@ -181,5 +211,5 @@ if(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC AND TARGET tinyusb_device)
 endif()
 
 pico_set_program_name(sidewiber "Sidewiber")
-pico_set_program_version(sidewiber "0.5.6")
+pico_set_program_version(sidewiber "0.5.7")
 pico_add_extra_outputs(sidewiber)

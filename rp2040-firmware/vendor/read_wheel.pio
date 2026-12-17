@@ -9,7 +9,16 @@
 ; rising edge. Do not discard an initial low phase: the AVR QueryFFP routine
 ; counts the first clock edge as part of the 11-clock Wheel packet.
 
+; Retrigger gap (0.5.7): the CPU hands over one word before the SM runs, the
+; loop count of the gap below. The gap is counted from the packet's final
+; clock edge (minimum time before the device is triggered again) and is set at
+; build time with SIDEWIBER_RETRIGGER_US. The gap loop is 9 PIO cycles per
+; iteration (nop [7] + jmp). The result IRQ is raised immediately at the final
+; edge instead of after the CPU has handled it; `wait 0 irq 0` then makes sure
+; the CPU has consumed the packet before the next trigger.
 .program read_wheel
+    pull block              ; retrigger gap loop count -> OSR (kept for every packet)
+.wrap_target
     set pins, 1 [19]        ; Keep the same trigger pulse as the proven A22 reader
     set pins, 0
 
@@ -22,13 +31,14 @@ wheel_sample:
     jmp x-- wheel_sample
 
     push block              ; Push final 9 bits after the 24-bit auto-push
-    irq wait 0              ; CPU drains both words, then clears IRQ 0
+    irq nowait 0            ; CPU drains both words, then clears IRQ 0
 
-    set x, 31               ; Cooldown, matching the existing reader
-cooldown:
-    nop [31]
-    nop [31]
-    jmp x-- cooldown
+    mov x, osr              ; Minimum time from the final clock edge to next trigger
+gap:
+    nop [7]
+    jmp x-- gap
+    wait 0 irq 0            ; CPU has consumed the packet
+.wrap
 
 % c-sdk {
 #include "hardware/clocks.h"
@@ -42,7 +52,7 @@ void read_wheel_program_init(
     sm_config_set_jmp_pin(&c, pin_clk);
     sm_config_set_in_pins(&c, pin_d0);
     sm_config_set_in_shift(&c, true, true, 24);
-    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_NONE); /* TX carries the retrigger gap; RX needs only 2 words */
 
     pio_gpio_init(pio, pin_trigger);
     pio_gpio_init(pio, pin_clk);

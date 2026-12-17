@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "pico/stdlib.h"
+#include "hardware/sync.h"
 #include "tusb.h"
 
 #include "debug_text.h"
@@ -23,7 +24,7 @@ static bool trace_on = true;
 static bool stats_on = true;
 static uint32_t stats_period_ms = 1000u;
 static uint32_t next_stats_ms;
-static uint32_t prev_frames, prev_valid, prev_invalid;
+static uint32_t prev_frames, prev_valid, prev_invalid, prev_reports;
 static char line[200];
 static size_t line_len;
 
@@ -31,10 +32,27 @@ static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
 static void emit_line(const char *text)
 {
-    char buf[320];
+    char buf[460];
     int n = snprintf(buf, sizeof buf, "[%7lu] %s\r\n", (unsigned long)now_ms(), text);
     if (n > 0)
         (void)dbg_ring_put(&ring, buf, (size_t)(n < (int)sizeof buf ? n : (int)sizeof buf - 1));
+}
+
+/* Called from the PIO frame IRQ: time between consecutive packets. Gaps over
+ * one second (first packet, reconnect) are not periods and are skipped. */
+void dbg_note_frame(uint32_t now_us)
+{
+    static uint32_t last_us;
+    const uint32_t d = (uint32_t)(now_us - last_us);
+    last_us = now_us;
+    if (d == 0u || d > 1000000u)
+        return;
+    if (dbg_cnt.per_n == 0u || d < dbg_cnt.per_min)
+        dbg_cnt.per_min = d;
+    if (d > dbg_cnt.per_max)
+        dbg_cnt.per_max = d;
+    dbg_cnt.per_sum += d;
+    ++dbg_cnt.per_n;
 }
 
 void dbg_printf(const char *fmt, ...)
@@ -95,7 +113,7 @@ static void print_stats(void)
     const dbg_counters_t c = dbg_cnt;
     const uint32_t per_s = stats_period_ms ? (1000u / stats_period_ms) : 1u;
     const device_profile_t prof = device_profile_get();
-    char text[300];
+    char text[420];
     char raw[120];
     size_t w;
 
@@ -118,11 +136,28 @@ static void print_stats(void)
         snprintf(raw, sizeof raw, "smp[%u]=%s", (unsigned)n, digits);
     }
 
+    /* Packet period over the last interval; reset so every STAT is fresh. */
+    uint32_t per_min, per_max, per_avg;
+    {
+        const uint32_t irq = save_and_disable_interrupts();
+        per_min = dbg_cnt.per_min;
+        per_max = dbg_cnt.per_max;
+        per_avg = dbg_cnt.per_n ? (dbg_cnt.per_sum / dbg_cnt.per_n) : 0u;
+        dbg_cnt.per_min = 0u;
+        dbg_cnt.per_max = 0u;
+        dbg_cnt.per_sum = 0u;
+        dbg_cnt.per_n = 0u;
+        restore_interrupts(irq);
+    }
+
     w = (size_t)snprintf(text, sizeof text,
-             "STAT prof=%s frames/s=%lu valid=%lu invalid=%lu total[ok=%lu bad=%lu] "
+             "STAT prof=%s frames/s=%lu rep/s=%lu period[min/avg/max us]=%lu/%lu/%lu "
+             "valid=%lu invalid=%lu total[ok=%lu bad=%lu] "
              "pen=%u age=%lums %s q=%u drop=%lu coal=%lu dbgdrop=%lu",
              profile_name(),
              (unsigned long)((c.frames - prev_frames) * per_s),
+             (unsigned long)((c.reports - prev_reports) * per_s),
+             (unsigned long)per_min, (unsigned long)per_avg, (unsigned long)per_max,
              (unsigned long)(c.valid - prev_valid),
              (unsigned long)(c.invalid - prev_invalid),
              (unsigned long)c.valid_total, (unsigned long)c.invalid_total,
@@ -131,6 +166,7 @@ static void print_stats(void)
              (unsigned long)ffb_transport_coalesced(), (unsigned long)ring.dropped);
     (void)w;
     prev_frames = c.frames; prev_valid = c.valid; prev_invalid = c.invalid;
+    prev_reports = c.reports;
     emit_line(text);
 }
 
