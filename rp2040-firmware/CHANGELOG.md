@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.8 — GamePad as a Game Pad, one-bit GamePads, silent-device retry
+
+- A device that sends nothing at all now gets the digital-mode activation sequence, and keeps getting it until it answers. It was only sent when a scan returned at least a fragment, so a silent controller looped in discovery forever.
+- A GamePad that powers up in one-bit mode (15 clocks per pad, data on D0 only) is classified directly, as Necroware does; it used to be sent into an ID query it does not answer, so discovery looped. A GamePad already in three-bit mode works as before. No way was found to switch a pad from one mode to the other on demand.
+- Chains of up to four pads are recognised in both modes without depending on the ID query: one-bit chains (15 to 60 samples, data on D0 only) directly, and three-bit chains of three or four pads (15 or 20 samples) after three ID queries without an answer, when every pad's parity holds. Tested with simulated packets only for three and four pads.
+- A GamePad answer must repeat on three consecutive scans before it is trusted, so a chain whose second pad is slow to power up is not taken for a single pad.
+- The GamePad (and each chained pad) enumerates as a Generic Desktop **Game Pad** instead of a Joystick. Buttons 1-8 and Start match the kernel `sidewinder` driver's `BTN_A ... BTN_TR, BTN_START`. The pad's M button is **Select** (`-DSIDEWIBER_GAMEPAD_BUTTON10=MODE` for `BTN_MODE`), and the d-pad is a **hat switch** (`-DSIDEWIBER_GAMEPAD_DPAD=AXES` for digital X/Y). Stored joystick-style button bindings need redoing.
+- The Precision Pro retrigger default is 3000 us again (`-DSIDEWIBER_RETRIGGER_US_PP=<us>` to change).
+
 ## 0.5.7 — Faster GamePort polling, HID reports on fresh frames
 
 - GamePort poll rate: every PIO reader (FFB Pro, Wheel, Precision Pro, GamePad) used to idle a fixed 2.1 ms (FFP/Wheel), 3.0 ms (PP) or 3.1 ms (GamePad) after each packet, copied from Necroware's conservative cooldown, and only started counting after the CPU had handled the packet. That alone capped polling at about 300-480 Hz. The idle is now a minimum time counted from the packet's final clock edge, set at build time per device with `SIDEWIBER_RETRIGGER_US_FFP`, `_WHEEL`, `_GAMEPAD` and `_PP` (defaults 700, 700, 700 and 1700 us); `SIDEWIBER_RETRIGGER_US` covers every device without its own value. Measured on hardware: FFB Pro and Wheel work at 350 us and fail (enumeration loop) at 250 us; GamePad and a 2-pad chain work at 250 us; Precision Pro fails at 350-1000 us, runs jittery at 1200 us, and is usable from 1300 us; its packet takes about 300 us, so its default of 1700 us polls at about 500 Hz, half of the others. The measured limits are listed in `config.h`. USB reports stay capped at 1000/s, so there is no need to go below about 700 us.

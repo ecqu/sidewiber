@@ -35,7 +35,8 @@
  * USB reports are capped at 1000 per second whatever the poll rate, so a gap
  * that polls at 1 kHz or more is enough. The defaults keep roughly 2x margin
  * over the measured limits (FFP, Wheel, GamePad: about 1300 polls/s); the
- * Precision Pro default of 1700 us polls at about 500 Hz, half of the others.
+ * Precision Pro default stays at the 0.5.6 value of 3000 us (about 300 Hz) until
+ * its behaviour below 1500 us has been investigated; 1700 us polls at about 500 Hz.
  *
  * Each device has its own define, set with cmake -DSIDEWIBER_RETRIGGER_US_FFP=<us>
  * (also _WHEEL, _GAMEPAD, _PP). The global SIDEWIBER_RETRIGGER_US, when given,

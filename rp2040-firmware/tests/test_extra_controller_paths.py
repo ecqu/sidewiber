@@ -55,7 +55,7 @@ assert code_only.count("mov x, osr") == 4
 assert code_only.count("pull block") == 6   # PP: one each; GamePad: count then gap word
 assert "set y, 1" not in pio and "set x, 30" not in pio
 assert abs((40 / 2000000.0) - 0.000020) < 1e-12  # 20us PP trigger pulse
-assert 'pico_set_program_version(sidewiber "0.5.7")' in cmake
+assert 'pico_set_program_version(sidewiber "0.5.8")' in cmake
 assert "sm_config_set_in_shift(&c, true, false, 32)" in pio
 assert "sm_config_set_fifo_join(&c, fifo_join)" in pio
 assert "read_precision_3bit_program_get_default_config(offset),\n                                       PIO_FIFO_JOIN_NONE" in pio
@@ -101,8 +101,9 @@ assert "device_profile_get_gamepad_count()" in main
 assert "tud_hid_n_report(pad" in main
 
 # Input-only USB personalities must not advertise PID/FFB reports.
-for desc in (precision_desc, gamepad_desc):
-    assert "SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK" in desc
+for desc, macro in ((precision_desc, "SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK"),
+                    (gamepad_desc, "SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD")):
+    assert macro in desc
     assert "OUTPUT_SET_EFFECT" not in desc
     assert "FEATURE_CREATE_NEW_EFFECT" not in desc
 assert "#define SIDEWIBER_INPUT_PROFILE_GAMEPAD 1" in gamepad_desc
@@ -120,12 +121,18 @@ assert "read_gamepad_program_init(gameport_pio, gameport_sm, offset, 1000000u" i
 assert "read_gamepad_1bit_program_init(gameport_pio, gameport_sm, offset, 1000000u" in normalized_main
 
 
-# An unrecognized short first packet must get Necroware's one-time digital-mode
-# activation sequence before AUTO retries discovery (legacy/analog mode path).
-assert "enable_sidewinder_digital_mode_once" in main
+# Every scan that cannot identify a device, including one with no samples at all,
+# gets the digital-mode activation sequence before discovery retries.
+assert "static void enable_sidewinder_digital_mode(void)" in main
+assert "enable_sidewinder_digital_mode_once" not in main
 assert "static const uint16_t delays_us[] = {150u, 875u, 450u, 150u}" in main
 assert "busy_wait_us(20u)" in main and "busy_wait_us(3000u)" in main
-assert "if (!digital_mode_enable_sent)" in main
+assert "if (!probe_is_identification && probe_sample_count == 0u)\n                enable_sidewinder_digital_mode();" in main
+assert main.count("enable_sidewinder_digital_mode();") == 2
+assert "if (!digital_mode_enable_sent)" not in main
+# One-bit GamePads are classified without the ID query, after repeated scans.
+assert "sidewinder_is_one_bit_gamepad_packet(normal_samples, normal_sample_count);" in main
+assert "#define SW_GAMEPAD_CONFIRM_SCANS 3u" in main
 assert "flags |= (1u << 10)" in main
 
 print("Precision Pro and GamePad 1/3-bit chain PIO, DMA, multi-HID USB personality, PP fixed 16x3 post-ID reader and legacy-mode fallback checks: PASS", program_counts)

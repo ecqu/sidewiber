@@ -99,14 +99,21 @@ int main(void)
     assert(d.profile == DEVICE_PROFILE_GAMEPAD && d.gamepad_count == 2u);
     assert(d.sample_mode == 1u && d.normal_bits == 30u);
 
-    /* 45/60-bit lengths are ambiguous with FreeStyle Pro; a missing/short ID
-     * must never be treated as a three/four-GamePad chain. */
-    fill_mode3(normal, 15u);
-    d = classify(normal, 15u, NULL, 0u);
-    assert(d.profile == DEVICE_PROFILE_FREESTYLE_PRO);
-    fill_mode3(normal, 20u);
-    d = classify(normal, 20u, NULL, 0u);
-    assert(d.profile == DEVICE_PROFILE_FREESTYLE_PRO);
+    /* Three/four three-bit pads without an ID reply: accepted when every pad's
+     * parity holds, otherwise the length stays a FreeStyle Pro. */
+    {
+        static const uint8_t pad[5] = { 7u, 7u, 7u, 7u, 3u };
+        for (unsigned pads = 3u; pads <= 4u; ++pads) {
+            for (unsigned i = 0u; i < pads * 5u; ++i)
+                normal[i] = pad[i % 5u];
+            d = classify(normal, pads * 5u, NULL, 0u);
+            assert(d.profile == DEVICE_PROFILE_GAMEPAD && d.gamepad_count == pads);
+            assert(d.sample_mode == 3u && d.normal_bits == pads * 15u);
+            normal[7] ^= 1u; /* break the second pad's parity */
+            d = classify(normal, pads * 5u, NULL, 0u);
+            assert(d.profile == DEVICE_PROFILE_FREESTYLE_PRO);
+        }
+    }
 
     fill_mode1(ident, 64u);
     d = classify(normal, 15u, ident, 50u);

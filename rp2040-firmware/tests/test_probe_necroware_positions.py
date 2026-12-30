@@ -24,7 +24,7 @@ for n in (11, 16, 33, 48):
     rise, fall, tail = schedule(n)
     assert rise + 1 + 2 + tail == n
 
-assert "const uint8_t rise = (uint8_t)(normal_sample_count / 2u - 1u);" in main
+assert "uint8_t rise = (uint8_t)(normal_sample_count / 2u - 1u);" in main  # default Necroware position (GamePad init attempts override it)
 assert "const uint8_t fall = (uint8_t)(rise + 2u);" in main
 assert "normal_sample_count - (fall + 1u)" in main
 assert "((uint32_t)(tail_skip - 1u) << 8)" in main

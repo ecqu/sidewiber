@@ -34,7 +34,8 @@ assert "sidewiber_gamepad_configuration_descriptor_4" in usb
 assert "tud_hid_descriptor_report_cb(uint8_t instance)" in usb
 assert "instance < device_profile_get_gamepad_count()" in usb
 assert "SIDEWIBER_INPUT_PROFILE_GAMEPAD 1" in gamepad_desc
-assert "SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK" in gamepad_desc
+assert "SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD" in gamepad_desc
+assert "SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK" not in gamepad_desc
 assert "TUD_HID_DESCRIPTOR" in gamepad_desc
 assert "0x81" in gamepad_desc and "0x82" in gamepad_desc
 assert "0x83" in gamepad_desc and "0x84" in gamepad_desc
@@ -42,6 +43,26 @@ assert "CFG_TUD_HID 4" in tusb_config
 assert "TUD_CDC_DESCRIPTOR" not in gamepad_desc
 assert "defined(SIDEWIBER_INPUT_PROFILE_WHEEL) || defined(SIDEWIBER_INPUT_PROFILE_GAMEPAD)" in hid_header
 assert "#define NUM_BUTTONS 10" in hid_header
+
+# The GamePad declares a Game Pad (not Joystick) with the kernel driver's buttons.
+assert "#include \"../gamepad_options.h\"" in hid_header
+gp_all = hid_header.split("#define SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD", 1)
+gp_macro = gp_all[1].split("HID_COLLECTION_END", 1)[0]
+gp_items = hid_header.split("#if SIDEWIBER_GAMEPAD_DPAD_HAT", 1)[1].split("#define SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD", 1)[0]
+hat_items, axes_items = gp_items.split("#else", 1)
+assert "HID_USAGE(HID_USAGE_DESKTOP_GAMEPAD)" in gp_macro
+assert "HID_USAGE_DESKTOP_JOYSTICK" not in gp_macro
+assert "HID_USAGE_MIN(1)" in gp_macro and "HID_USAGE_MAX(8)" in gp_macro      # BTN_A..BTN_TR
+assert "HID_USAGE_MIN(SIDEWIBER_GAMEPAD_BUTTONS89_FIRST)" in gp_macro        # Start+Mode or Select+Start
+assert "HID_USAGE_MAX(SIDEWIBER_GAMEPAD_BUTTONS89_FIRST + 1)" in gp_macro
+assert "#define SIDEWIBER_GAMEPAD_BUTTONS89_FIRST 11" in hid_header           # BTN_SELECT, BTN_START
+assert "#define SIDEWIBER_GAMEPAD_BUTTONS89_FIRST 12" in hid_header           # BTN_START, BTN_MODE
+for dropped in ("HID_USAGE_DESKTOP_RZ", "HID_USAGE_DESKTOP_SLIDER"):
+    assert dropped not in gp_macro and dropped not in gp_items, dropped
+# hat variant: hat switch data in the last byte, X/Y constant; axes variant: X/Y data, no hat
+assert "HID_USAGE_DESKTOP_HAT_SWITCH" in hat_items and "HID_USAGE_DESKTOP_X" not in hat_items
+assert "HID_USAGE_DESKTOP_X" in axes_items and "HID_USAGE_DESKTOP_Y" in axes_items
+assert "HID_USAGE_DESKTOP_HAT_SWITCH" not in axes_items
 
 # GamePad profile/count and its dynamic input reader must be configured before
 # the production branch attaches TinyUSB.

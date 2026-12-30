@@ -50,7 +50,7 @@ i = main.index("stream_sample_count - 1u));")
 assert "sw_gap_count(SIDEWIBER_RETRIGGER_US_GAMEPAD" in main[i:i + 400]
 
 # defines: global value with per-device overrides, in config.h and CMake
-for dev, default in (("FFP", "700u"), ("WHEEL", "700u"), ("GAMEPAD", "700u"), ("PP", "1700u")):
+for dev, default in (("FFP", "700u"), ("WHEEL", "700u"), ("GAMEPAD", "700u"), ("PP", "3000u")):
     assert f"#define SIDEWIBER_RETRIGGER_US_{dev} SIDEWIBER_RETRIGGER_US\n" in config
     assert f"#define SIDEWIBER_RETRIGGER_US_{dev} {default}" in config
     assert f"SIDEWIBER_RETRIGGER_US_{dev}" in cmake

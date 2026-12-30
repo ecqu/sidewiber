@@ -1,4 +1,4 @@
-# Sidewiber 0.5.7
+# Sidewiber 0.5.8
 
 **Sidewiber** is RP2040 firmware that connects Microsoft SideWinder Gameport controllers to a modern computer over USB. One firmware image identifies the attached controller, starts the matching input and force-feedback path, and only then attaches USB.
 
@@ -44,7 +44,7 @@ cmake -S . -B build-$ver \
 cmake --build build-$ver -j (nproc)
 ```
 
-Flash `build-<version>/sidewiber.uf2` (for example `build-0.5.7/sidewiber.uf2`) to the RP2040-Zero in BOOTSEL mode. Use a fresh build directory whenever you change options.
+Flash `build-<version>/sidewiber.uf2` (for example `build-0.5.8/sidewiber.uf2`) to the RP2040-Zero in BOOTSEL mode. Use a fresh build directory whenever you change options.
 
 The rising-edge reader options are the tested configuration; they default to OFF so the original readers stay selectable.
 
@@ -55,7 +55,7 @@ The rising-edge reader options are the tested configuration; they default to OFF
 | `SIDEWIBER_INPUT_PROFILE` | `AUTO` | `AUTO`, or force `FFP` / `WHEEL` for recovery |
 | `SIDEWIBER_WATCHDOG` | ON | Reset if the main loop stalls (`SIDEWIBER_WATCHDOG_MS`, 2000) |
 | `SIDEWIBER_RESTART_ON_DISCONNECT` | ON | Detach and re-discover when a controller stops responding for `SIDEWIBER_DISCONNECT_MS` (2000) |
-| `SIDEWIBER_RETRIGGER_US_FFP` / `_WHEEL` / `_GAMEPAD` / `_PP` | 700 / 700 / 700 / 1700 | Minimum idle time (us) between a packet's final clock edge and the next trigger, per device; the main limit on the poll rate. Measured limits are in `config.h` (FFP and Wheel: 350 works, 250 fails; GamePad: 250 works; Precision Pro: 1000 fails, 1300 lowest usable, default 1700 for about 500 Hz). `SIDEWIBER_RETRIGGER_US` sets every device without its own value |
+| `SIDEWIBER_RETRIGGER_US_FFP` / `_WHEEL` / `_GAMEPAD` / `_PP` | 700 / 700 / 700 / 3000 | Minimum idle time (us) between a packet's final clock edge and the next trigger, per device; the main limit on the poll rate. Measured limits are in `config.h` (FFP and Wheel: 350 works, 250 fails; GamePad: 250 works; Precision Pro: 1000 fails, 1300 lowest usable, jittery below 1500, default kept at 3000). `SIDEWIBER_RETRIGGER_US` sets every device without its own value |
 | `SIDEWIBER_DEBUG_SERIAL` | OFF | Add a USB serial port to the FFP, Wheel and Precision Pro ([docs/DEBUG_SERIAL.md](docs/DEBUG_SERIAL.md)) |
 | `SIDEWIBER_FFP_RUNTIME_PARITY` | OFF | Experimental: reject FFB Pro frames that fail parity from the first frame |
 | `SIDEWIBER_WHEEL_EXPERIMENTAL_ENVELOPE` | OFF | Experimental: translate Set Envelope for the Wheel (unverified addresses) |

@@ -1,4 +1,5 @@
 #include "input_filter.h"
+#include "gamepad_options.h"
 
 #include <stdint.h>
 
@@ -94,20 +95,46 @@ void input_filter_make_snapshot(volatile const sidewiber_report_t *raw,uint8_t o
 
 /* Classic GamePad axes are digital direction pairs (0, centre, 1023) and its
  * buttons are already debounced by the packet protocol. Serialize directly so
- * each chained controller remains independent of the other pads' filter state. */
+ * each chained controller remains independent of the other pads' filter state.
+ * The d-pad goes out either as the digital X/Y axes or as a hat switch in the
+ * last byte (see gamepad_options.h); the report layout is the same either way. */
 void input_filter_make_gamepad_snapshot(volatile const sidewiber_report_t *raw,
                                         uint8_t out[SIDEWIBER_REPORT_SIZE])
 {
-    const uint16_t buttons = raw->buttons;
+    uint16_t buttons = raw->buttons;
     const uint16_t x = raw->x;
     const uint16_t y = raw->y;
+#if SIDEWIBER_GAMEPAD_BUTTON10_SELECT
+    /* Report bits 8-9 are declared as Select, Start; the reader has them as
+     * Start, Mode. Swap so the pad's Mode button is Select (see gamepad_options.h). */
+    buttons = (uint16_t)((buttons & 0xfcffu) | ((buttons & 0x0100u) << 1) |
+                         ((buttons & 0x0200u) >> 1));
+#endif
     out[0] = (uint8_t)buttons;
     out[1] = (uint8_t)(buttons >> 8);
+#if SIDEWIBER_GAMEPAD_DPAD_HAT
+    /* The reader produces only 0, 511 and 1023; split at the thirds. Y low is
+     * up, as in the kernel driver. Hat values run 1 = up, clockwise, to 8. */
+    static const uint8_t hat_from_dir[3][3] = {
+        /* index [dy][dx]: 0 = low (left/up), 1 = centre, 2 = high (right/down) */
+        { 8, 1, 2 },   /* up:     up-left, up,    up-right   */
+        { 7, 0, 3 },   /* level:  left,    none,  right      */
+        { 6, 5, 4 }    /* down:   down-left, down, down-right */
+    };
+    const unsigned dx = (x < 341u) ? 0u : (x > 682u) ? 2u : 1u;
+    const unsigned dy = (y < 341u) ? 0u : (y > 682u) ? 2u : 1u;
+    out[2] = 0u;
+    out[3] = 0u;
+    out[4] = 0u;
+    out[5] = 0u;
+    out[8] = hat_from_dir[dy][dx];
+#else
     out[2] = (uint8_t)x;
     out[3] = (uint8_t)(x >> 8);
     out[4] = (uint8_t)y;
     out[5] = (uint8_t)(y >> 8);
+    out[8] = 0u;
+#endif
     out[6] = 0u;
     out[7] = 0u;
-    out[8] = 0u;
 }

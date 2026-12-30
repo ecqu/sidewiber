@@ -102,6 +102,18 @@ static dma_channel_config stream_dma_config;
 #endif
 static bool usb_started;
 static bool digital_mode_enable_sent;
+static uint8_t digital_mode_attempts; /* sequences sent since boot (saturates) */
+/* A GamePad answer is trusted once the same sample count has come back on
+ * consecutive scans: a chain whose second pad is slow to power up first shows
+ * the samples of one pad only. */
+#define SW_GAMEPAD_CONFIRM_SCANS 3u
+#define SW_GAMEPAD_CONFIRM_GIVE_UP 40u
+static uint16_t gamepad_stable_value;
+static uint8_t gamepad_stable_n;
+static uint8_t gamepad_confirm_tries;
+/* ID queries to try on a three-bit 3/4-pad chain before trusting its parity. */
+#define SW_GAMEPAD_CHAIN_ID_TRIES 3u
+static uint8_t gamepad_chain_id_tries;
 
 #if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
 /* Early-attached CDC-only diagnostic telemetry. USB enumeration is deliberately
@@ -200,7 +212,7 @@ static void serial_diag_task(void)
 
     const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     if (!serial_diag_banner_sent) {
-        serial_diag_writef("# Sidewiber 0.5.7 AUTO DISCOVERY\r\n");
+        serial_diag_writef("# Sidewiber 0.5.8 AUTO DISCOVERY\r\n");
         serial_diag_writef("# CSV: uptime_ms,profile,event,scans,normal_done,classifications,normal_n,id_n,candidate,mode,stage,digital_mode_sent,probe_active,probe_id,probe_count,sm_enabled,pc,rx_fifo,tx_fifo,clk,trig,raw3,d0,runtime_packets,runtime_valid,runtime_invalid,gp_buttons,gp_x,gp_y\r\n");
         serial_diag_banner_sent = true;
     }
@@ -250,7 +262,7 @@ static void serial_diag_task(void)
         (unsigned)event, (unsigned long)scans,
         (unsigned long)normal_done, (unsigned long)classifications,
         (unsigned)normal_n, (unsigned)id_n, (unsigned)candidate,
-        (unsigned)mode, (unsigned)stage, (unsigned)digital_mode_enable_sent,
+        (unsigned)mode, (unsigned)stage, (unsigned)digital_mode_attempts,
         (unsigned)probe_active, (unsigned)probe_is_identification,
         (unsigned)probe_sample_count, (unsigned)sm_enabled, (unsigned)pc,
         (unsigned)rx_level, (unsigned)tx_level, (unsigned)gpio_get(PIN_CLK),
@@ -1113,7 +1125,7 @@ static bool start_selected_device(device_profile_t profile, uint8_t sample_mode,
  * the next start_probe_capture() call restores PIO ownership with pio_gpio_init.
  * Interrupts are briefly masked to keep the pulse/delay schedule deterministic,
  * matching Necroware's InterruptStopper around enableDigitalMode(). */
-static void enable_sidewinder_digital_mode_once(void)
+static void enable_sidewinder_digital_mode(void)
 {
     static const uint16_t delays_us[] = {150u, 875u, 450u, 150u};
     const uint32_t irq_state = save_and_disable_interrupts();
@@ -1132,6 +1144,8 @@ static void enable_sidewinder_digital_mode_once(void)
     }
 
     digital_mode_enable_sent = true;
+    if (digital_mode_attempts < 255u)
+        ++digital_mode_attempts;
     restore_interrupts(irq_state);
 }
 
@@ -1181,8 +1195,38 @@ static void finish_normal_packet(void)
      * 11/33 samples identify the Wheel. In particular, do not send a two-pad
      * chain into the ID handshake: its normal packet already identifies it,
      * and some chained setups do not complete our ID capture sequence. */
+    /* One to four one-bit GamePads (15 samples each, data on D0 only; the mode
+     * a GamePad can power up in) are classified directly: they do not answer
+     * the ID query, so discovery would loop. Three or four three-bit GamePads
+     * (15 or 20 samples) get the ID query first, since its reply also tells a
+     * FreeStyle Pro apart, and are accepted on parity if it brings no answer. */
+    const bool one_bit_gamepad =
+        sidewinder_is_one_bit_gamepad_packet(normal_samples, normal_sample_count);
+    bool three_bit_chain =
+        sidewinder_is_three_bit_gamepad_chain(normal_samples, normal_sample_count);
+    if (three_bit_chain && gamepad_chain_id_tries < SW_GAMEPAD_CHAIN_ID_TRIES) {
+        ++gamepad_chain_id_tries;
+        three_bit_chain = false; /* take the ID path below */
+    }
+
     if (normal_sample_count == 5u || normal_sample_count == 10u ||
-        normal_sample_count == 11u || normal_sample_count == 33u) {
+        normal_sample_count == 11u || normal_sample_count == 33u ||
+        one_bit_gamepad || three_bit_chain) {
+        if (normal_sample_count == 5u || normal_sample_count == 10u ||
+            one_bit_gamepad || three_bit_chain) {
+            if (normal_sample_count == gamepad_stable_value) {
+                if (gamepad_stable_n < 255u)
+                    ++gamepad_stable_n;
+            } else {
+                gamepad_stable_value = normal_sample_count;
+                gamepad_stable_n = 1u;
+            }
+            if (gamepad_stable_n < SW_GAMEPAD_CONFIRM_SCANS &&
+                gamepad_confirm_tries++ < SW_GAMEPAD_CONFIRM_GIVE_UP) {
+                restart_discovery_later();
+                return;
+            }
+        }
         probe_sample_count = 0u;
 #if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
         diagnostic_id_count = 0u;
@@ -1211,11 +1255,9 @@ static void finish_normal_packet(void)
         diagnostic_validated = false;
         diagnostic_publish_snapshot(normal_samples, normal_sample_count);
 #endif
-        /* Match Necroware's fallback: after the first packet cannot identify
-         * a model, send its digital-mode activation sequence once, then retry
-         * normal discovery. Do not repeat this on every failed scan. */
-        if (!digital_mode_enable_sent)
-            enable_sidewinder_digital_mode_once();
+        /* Match Necroware's fallback: while a scan cannot identify a model,
+         * send its digital-mode activation sequence and retry discovery. */
+        enable_sidewinder_digital_mode();
 #if defined(SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC)
         serial_diag_event = 5u; /* short packet; legacy/digital fallback attempted */
         serial_diag_stage = 16u;
@@ -1243,7 +1285,10 @@ static void finish_discovery_classification(void)
 
 #if defined(SIDEWIBER_AUTO_DIAGNOSTIC)
     diagnostic_stage = (normal_sample_count == 5u || normal_sample_count == 10u ||
-                        normal_sample_count == 11u || normal_sample_count == 33u) ?
+                        normal_sample_count == 11u || normal_sample_count == 33u ||
+                        normal_sample_count == 15u || normal_sample_count == 20u ||
+                        normal_sample_count == 30u || normal_sample_count == 45u ||
+                        normal_sample_count == 60u) ?
         DIAG_STAGE_NORMAL_PACKET_DONE : DIAG_STAGE_ID_PACKET_DONE;
     diagnostic_classified = classified;
     diagnostic_validated = false;
@@ -1433,6 +1478,11 @@ static void discovery_task(void)
             ++identification_attempt;
             start_probe_capture(true);
         } else {
+            /* A device that sends no clock at all never reaches
+             * finish_normal_packet(), so its digital-mode activation belongs
+             * here (Necroware and Linux both send it on "no packet"). */
+            if (!probe_is_identification && probe_sample_count == 0u)
+                enable_sidewinder_digital_mode();
             restart_discovery_later();
         }
     }

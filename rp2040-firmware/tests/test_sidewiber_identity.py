@@ -9,7 +9,7 @@ main = (root / "main.c").read_text()
 assert 'project(sidewiber C CXX ASM)' in cmake
 assert 'add_executable(sidewiber' in cmake
 assert 'pico_set_program_name(sidewiber "Sidewiber")' in cmake
-assert 'pico_set_program_version(sidewiber "0.5.7")' in cmake
+assert 'pico_set_program_version(sidewiber "0.5.8")' in cmake
 assert 'pico_add_extra_outputs(sidewiber)' in cmake
 assert 'SIDEWIBER_INPUT_PROFILE' in cmake
 assert 'SIDEWIBER_AUTO_SERIAL_DIAGNOSTIC' in cmake
@@ -43,5 +43,5 @@ assert 'SIDEWIBER_USB_PID_FFP        0x4004u' in usb_ids
 assert 'SIDEWIBER_USB_PID_WHEEL      0x4005u' in usb_ids
 assert 'SIDEWIBER_USB_PID_PRECISION  0x4007u' in usb_ids
 assert 'SIDEWIBER_USB_PID_GAMEPAD    0x4008u' in usb_ids
-assert 'Sidewiber 0.5.7 AUTO DISCOVERY' in main
-assert (root / "VERSION").read_text().strip() == "0.5.7"
+assert 'Sidewiber 0.5.8 AUTO DISCOVERY' in main
+assert (root / "VERSION").read_text().strip() == "0.5.8"

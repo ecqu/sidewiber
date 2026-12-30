@@ -15,6 +15,50 @@ uint8_t sidewinder_guess_sample_mode(const uint8_t *samples, size_t count)
     return transitions ? 3u : 1u;
 }
 
+bool sidewinder_is_one_bit_gamepad_packet(const uint8_t *samples, size_t count)
+{
+    if (!samples || (count != 15u && count != 30u && count != 45u && count != 60u))
+        return false;
+
+    /* A one-bit packet carries data on D0 only. D1 and D2 may rest at either
+     * level, and have been seen to drop together with D0 on the last clock; what
+     * they cannot do is carry bits of their own. */
+    for (unsigned line = 1u; line <= 2u; ++line) {
+        bool constant = true;
+        bool follows_d0 = true;
+        for (size_t i = 0u; i < count; ++i) {
+            const uint8_t bit = (uint8_t)((samples[i] >> line) & 1u);
+            if (bit != ((samples[0] >> line) & 1u))
+                constant = false;
+            if (bit != (samples[i] & 1u))
+                follows_d0 = false;
+        }
+        if (!constant && !follows_d0)
+            return false;
+    }
+    return true;
+}
+
+bool sidewinder_is_three_bit_gamepad_chain(const uint8_t *samples, size_t count)
+{
+    /* Three or four pads in three-bit mode: five triplets per pad. */
+    if (!samples || (count != 15u && count != 20u) ||
+        sidewinder_is_one_bit_gamepad_packet(samples, count))
+        return false;
+
+    /* Every pad's 15 bits carry their own parity (even number of ones). */
+    for (size_t pad = 0u; pad < count / 5u; ++pad) {
+        unsigned ones = 0u;
+        for (size_t i = 0u; i < 5u; ++i) {
+            const uint8_t triplet = samples[pad * 5u + i];
+            ones += (triplet & 1u) + ((triplet >> 1) & 1u) + ((triplet >> 2) & 1u);
+        }
+        if (ones & 1u)
+            return false;
+    }
+    return true;
+}
+
 bool sidewinder_classify(const uint8_t *normal_samples,
                          size_t normal_count,
                          const uint8_t *ident_samples,
@@ -41,6 +85,25 @@ bool sidewinder_classify(const uint8_t *normal_samples,
         result->normal_bits = 33u;
         result->identification_samples = 0u;
         return true;
+    }
+
+    /* GamePad chains that identify themselves without an ID packet: one to four
+     * pads in one-bit mode (data on D0 only; no other SideWinder sends such a
+     * packet of these lengths), and three or four pads in three-bit mode (every
+     * pad's parity must hold; a FreeStyle Pro also sends 15 samples, but it is
+     * not supported here). Linux tells these apart with the ID reply, which a
+     * one-bit GamePad does not give. */
+    if (!ident_samples || ident_count == 0u) {
+        const bool one_bit =
+            sidewinder_is_one_bit_gamepad_packet(normal_samples, normal_count);
+        if (one_bit || sidewinder_is_three_bit_gamepad_chain(normal_samples, normal_count)) {
+            result->profile = DEVICE_PROFILE_GAMEPAD;
+            result->sample_mode = one_bit ? 1u : 3u;
+            result->gamepad_count = (uint8_t)(normal_count / (one_bit ? 15u : 5u));
+            result->normal_bits = (uint16_t)(result->gamepad_count * 15u);
+            result->identification_samples = 0u;
+            return true;
+        }
     }
 
     /* The original GamePad's 15-bit report is five 3-line triplets in
@@ -77,10 +140,9 @@ bool sidewinder_classify(const uint8_t *normal_samples,
                                                                   ident_count));
         } else {
             /* Match Linux's readID-failed fallback: retry/inspect the normal
-             * packet for D1/D2 transitions. 45/60-bit packets are still gated
-             * by ID length below, so missing ID cannot falsely claim 3/4 pads. */
+             * packet for D1/D2 transitions. GamePad chains were handled above. */
             mode = (uint8_t)(mode | sidewinder_guess_sample_mode(normal_samples,
-                                                                  normal_count));
+                                                                 normal_count));
         }
     }
 

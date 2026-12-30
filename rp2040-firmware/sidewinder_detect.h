@@ -27,5 +27,12 @@ bool sidewinder_classify(const uint8_t *normal_samples,
 
 uint8_t sidewinder_guess_sample_mode(const uint8_t *samples, size_t count);
 
+/* 15, 30, 45 or 60 samples whose D1/D2 carry no data of their own: one to four
+ * one-bit GamePads. */
+bool sidewinder_is_one_bit_gamepad_packet(const uint8_t *samples, size_t count);
+
+/* 15 or 20 samples with per-pad parity: three or four GamePads in three-bit mode. */
+bool sidewinder_is_three_bit_gamepad_chain(const uint8_t *samples, size_t count);
+
 
 #endif

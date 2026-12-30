@@ -1,6 +1,8 @@
-/* The classic GamePad has ten buttons and two digital axes. For chained
- * controllers TinyUSB exposes one HID interface per physical GamePad so Linux
- * creates independent joystick input devices. */
+/* The classic GamePad has ten buttons and two digital axes. It enumerates as a
+ * Generic Desktop Game Pad (see SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD). For
+ * chained controllers TinyUSB exposes one HID interface per physical GamePad
+ * so Linux creates an independent input device for each, as the kernel's own
+ * sidewinder driver does. */
 #define SIDEWIBER_INPUT_PROFILE_GAMEPAD 1
 #include "tusb.h"
 #include "usb_report_ids.h"
@@ -8,7 +10,7 @@
 #include "usb_profile_descriptors.h"
 
 const uint8_t sidewiber_gamepad_report_descriptor[] = {
-    SIDEWINDER_REPORT_DESC_INPUT_JOYSTICK(HID_REPORT_ID(REPORT_ID_INPUT_JOYSTICK))
+    SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD(HID_REPORT_ID(REPORT_ID_INPUT_JOYSTICK))
 };
 const uint16_t sidewiber_gamepad_report_descriptor_size =
     (uint16_t)sizeof(sidewiber_gamepad_report_descriptor);

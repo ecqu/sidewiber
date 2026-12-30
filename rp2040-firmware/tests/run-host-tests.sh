@@ -138,3 +138,32 @@ python3 "$ROOT/tests/test_ffp_parity_trust.py"
 "$CC" $CFLAGS "$ROOT/tests/test_retrigger_gap.c" -o "$BUILD/test_retrigger_gap"
 "$BUILD/test_retrigger_gap"
 python3 "$ROOT/tests/test_retrigger_wiring.py"
+
+for hat in 1 0; do
+  for sel in 1 0; do
+    "$CC" $CFLAGS -DSIDEWIBER_GAMEPAD_DPAD_HAT=$hat -DSIDEWIBER_GAMEPAD_BUTTON10_SELECT=$sel \
+        "$ROOT/device_profile.c" \
+        "$ROOT/input_filter.c" \
+        "$ROOT/tests/test_gamepad_snapshot.c" \
+        -o "$BUILD/test_gamepad_snapshot_${hat}_$sel"
+    "$BUILD/test_gamepad_snapshot_${hat}_$sel"
+  done
+done
+
+"$CC" $CFLAGS \
+    "$ROOT/device_profile.c" \
+    "$ROOT/input_device.c" \
+    "$ROOT/input_filter.c" \
+    "$ROOT/sidewinder_detect.c" \
+    "$ROOT/tests/test_logged_gamepad_packet.c" \
+    -o "$BUILD/test_logged_gamepad_packet"
+"$BUILD/test_logged_gamepad_packet"
+
+"$CC" $CFLAGS \
+    "$ROOT/device_profile.c" \
+    "$ROOT/input_device.c" \
+    "$ROOT/input_filter.c" \
+    "$ROOT/sidewinder_detect.c" \
+    "$ROOT/tests/test_gamepad_chains.c" \
+    -o "$BUILD/test_gamepad_chains"
+"$BUILD/test_gamepad_chains"

@@ -756,4 +756,103 @@
         \
     HID_COLLECTION_END
 
+#if defined(SIDEWIBER_INPUT_PROFILE_GAMEPAD)
+#include "../gamepad_options.h"
+
+/* Classic SideWinder GamePad input report, declared as a Generic Desktop
+ * Game Pad (not Joystick) so hosts and emulators classify it as a gamepad.
+ *
+ * The byte layout is the one the report struct and input_filter already use,
+ * whatever the options below: buttons bytes 0-1, X bytes 2-3, Y bytes 4-5,
+ * Rz byte 6, slider byte 7, hat byte 8. Fields the GamePad does not use are
+ * declared as constant padding.
+ *
+ * Buttons: Linux numbers Game Pad buttons from BTN_GAMEPAD (0x130), so usages
+ * 1-8 give BTN_A, B, C, X, Y, Z, TL, TR (report bits 0-7), as in the kernel's
+ * sidewinder driver. Bits 8-9 are Start and Mode (usages 12, 13), or Select
+ * and Start (usages 11, 12), see gamepad_options.h.
+ *
+ * D-pad: a hat switch in the hat byte, or the kernel driver's 10-bit digital
+ * X/Y axes (see gamepad_options.h). */
+/* Report bits 8-9 are one two-bit usage range, so the descriptor keeps the
+ * simple range form in both modes. With Mode the bits are Start, Mode (usages
+ * 12, 13: BTN_START, BTN_MODE, the kernel driver's). With Select the filter
+ * swaps the two bits (see input_filter.c) so they are Select, Start (usages
+ * 11, 12: BTN_SELECT, BTN_START). */
+#if SIDEWIBER_GAMEPAD_BUTTON10_SELECT
+    #define SIDEWIBER_GAMEPAD_BUTTONS89_FIRST 11
+#else
+    #define SIDEWIBER_GAMEPAD_BUTTONS89_FIRST 12
+#endif
+
+#if SIDEWIBER_GAMEPAD_DPAD_HAT
+    #define SIDEWIBER_GAMEPAD_DPAD_ITEMS \
+        /* X, Y (4 bytes), Rz, slider (2 bytes): unused */ \
+        HID_REPORT_COUNT(6), \
+        HID_REPORT_SIZE(8), \
+        HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE), \
+        /* Hat switch: 4 data bits (0 = centred, 1 = up, clockwise to 8), 4 padding bits */ \
+        HID_LOGICAL_MIN(1), \
+        HID_LOGICAL_MAX(8), \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(4), \
+        HID_USAGE(HID_USAGE_DESKTOP_HAT_SWITCH), \
+        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE | HID_NULL_STATE), \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(4), \
+        HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE)
+#else
+    #define SIDEWIBER_GAMEPAD_DPAD_ITEMS \
+        HID_LOGICAL_MIN(0), \
+        HID_LOGICAL_MAX_N(1023, 2), \
+        /* X: 10 data bits, 6 padding bits */ \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(10), \
+        HID_USAGE(HID_USAGE_DESKTOP_X), \
+        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE), \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(6), \
+        HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE), \
+        /* Y: 10 data bits, 6 padding bits */ \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(10), \
+        HID_USAGE(HID_USAGE_DESKTOP_Y), \
+        HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE), \
+        HID_REPORT_COUNT(1), \
+        HID_REPORT_SIZE(6), \
+        HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE), \
+        /* Rz, slider and hat bytes: unused */ \
+        HID_REPORT_COUNT(3), \
+        HID_REPORT_SIZE(8), \
+        HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE)
+#endif
+
+#define SIDEWINDER_REPORT_DESC_INPUT_GAMEPAD(...) \
+    HID_USAGE_PAGE(HID_USAGE_PAGE_DESKTOP), \
+    HID_USAGE(HID_USAGE_DESKTOP_GAMEPAD), \
+    HID_COLLECTION(HID_COLLECTION_APPLICATION), \
+        /* Report ID */ __VA_ARGS__ \
+        HID_USAGE_PAGE(HID_USAGE_PAGE_BUTTON), \
+            HID_LOGICAL_MIN(0), \
+            HID_LOGICAL_MAX(1), \
+            HID_REPORT_SIZE(1), \
+            /* report bits 0-7: A B C X Y Z TL TR */ \
+            HID_USAGE_MIN(1), \
+            HID_USAGE_MAX(8), \
+            HID_REPORT_COUNT(8), \
+            HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE), \
+            /* report bits 8-9: Start, Mode or Select, Start */ \
+            HID_USAGE_MIN(SIDEWIBER_GAMEPAD_BUTTONS89_FIRST), \
+            HID_USAGE_MAX(SIDEWIBER_GAMEPAD_BUTTONS89_FIRST + 1), \
+            HID_REPORT_COUNT(2), \
+            HID_INPUT(HID_DATA | HID_VARIABLE | HID_ABSOLUTE), \
+            /* 6 padding bits finish the 16-bit button field */ \
+            HID_REPORT_COUNT(1), \
+            HID_REPORT_SIZE(6), \
+            HID_INPUT(HID_CONSTANT | HID_ARRAY | HID_ABSOLUTE), \
+        HID_USAGE_PAGE(HID_USAGE_PAGE_DESKTOP), \
+            SIDEWIBER_GAMEPAD_DPAD_ITEMS, \
+    HID_COLLECTION_END
+#endif
+
 #endif // USB_DESCRIPTORS_H

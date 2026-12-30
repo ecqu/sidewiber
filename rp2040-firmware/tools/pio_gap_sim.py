@@ -47,6 +47,9 @@ class Sim:
         self.edges = []; self.clk = 1; self.busy_until = 0
         self.cpu_lat = int(cpu_latency_us * cpu); self.cpu_at = None
         self.trig_rises = []; self.last_rising = []; self.pkt_words = []
+        self.irq_flags = {}; self.total_pushed = 0; self.rises_done = 0
+        self.burst_end = 0; self.burst_active = False; self.kick_edges = []
+        self.id_len = 0; self.osr_bits = 0
 
     def set_trig(self, v):
         if v == self.trig:
@@ -54,23 +57,41 @@ class Sim:
         self.trig = v
         if v:
             self.trig_rises.append(self.t)
+            if self.burst_active and self.id_len:   # second trigger inside a packet: ID follows
+                self.kick_edges.append(self.rises_done)
+                tt = self.burst_end
+                for _ in range(self.id_len):
+                    self.edges.append((tt, 0)); tt += self.half
+                    self.edges.append((tt, 1)); tt += self.half
+                self.burst_end = tt
+                self.busy_until = tt + 5 * self.cpu
+                self.id_len = 0                      # one kick per burst
         elif self.t >= self.busy_until:            # accepted trigger: send a burst
             tt = self.t + 20 * self.cpu
             for _ in range(self.n_clocks):
                 self.edges.append((tt, 0)); tt += self.half
                 self.edges.append((tt, 1)); tt += self.half
             self.last_rising.append(tt - self.half)
+            self.burst_end = tt
+            self.burst_active = True
+            self.rises_done = 0
             self.busy_until = tt + 5 * self.cpu
 
     def push(self):
         if len(self.rx) >= 4:
             return False
         self.rx.append(self.isr); self.isr = 0; self.isr_n = 0
+        self.total_pushed += 1
         return True
 
     def step(self):
         while self.edges and self.edges[0][0] <= self.t:
-            self.clk = self.edges.pop(0)[1]
+            lvl = self.edges.pop(0)[1]
+            if lvl == 1 and self.clk == 0:
+                self.rises_done += 1
+            self.clk = lvl
+        if self.burst_active and not self.edges:
+            self.burst_active = False
         if self.irq0 and self.cpu_at is None:
             self.cpu_at = self.t + self.cpu_lat
         if self.cpu_at is not None and self.t >= self.cpu_at:
@@ -87,6 +108,8 @@ class Sim:
         if op == 0:                                  # JMP
             cond = (w >> 5) & 7; take = False
             if cond == 0: take = True
+            elif cond == 1: take = self.x == 0
+            elif cond == 3: take = self.y == 0
             elif cond == 2: take = self.x != 0; self.x = (self.x - 1) & MASK
             elif cond == 4: take = self.y != 0; self.y = (self.y - 1) & MASK
             else: raise NotImplementedError(f"jmp cond {cond}")
@@ -107,6 +130,14 @@ class Sim:
                 else: adv = False
             elif not self.push():
                 adv = False
+        elif op == 3:                                # OUT x/y, n (shift right)
+            dst = (w >> 5) & 7; n = (w & 31) or 32
+            val = self.osr & ((1 << n) - 1)
+            self.osr >>= n
+            if dst == 1: self.x = val
+            elif dst == 2: self.y = val
+            elif dst == 3: pass
+            else: raise NotImplementedError(f"out dst {dst}")
         elif op == 5:                                # MOV
             dst = (w >> 5) & 7; src = w & 7
             val = {1: self.x, 2: self.y, 3: 0, 7: self.osr}[src]
@@ -116,7 +147,10 @@ class Sim:
             else: raise NotImplementedError(f"mov dst {dst}")
         elif op == 6:                                # IRQ
             wait = (w >> 5) & 1
-            if self.irq_wait:
+            idx = w & 7
+            if idx != 0:
+                self.irq_flags[idx] = self.irq_flags.get(idx, 0) + 1
+            elif self.irq_wait:
                 if self.irq0 == 0: self.irq_wait = False
                 else: adv = False
             else:
@@ -156,6 +190,28 @@ def run_case(build, header, name, label, cpu, n_clocks, autopush, dma, words_per
         assert hi >= lat_us, f"{label}: next trigger did not wait for the slow CPU"
     return period
 
+def all_rises(n):                               # every kick position 1 .. n-4 (gamepad_kick.h)
+    return list(range(1, n - 3))
+
+def run_id_probe(build, n, rise, id_len=16):
+    """The ID-mode probe: second trigger after rise+1 rising edges, normal-packet
+    tail skipped, then exactly id_len ID samples stored."""
+    prog, wt, wr = load(build, "sidewinder_probe.pio.h", "sidewinder_probe")
+    tail_skip = n - (rise + 2 + 1)
+    timing = rise | ((tail_skip - 1) << 8)
+    s = Sim(prog, wt, wr, [1, timing], 0, 2, n, 8, 20, True)
+    s.id_len = id_len
+    for _ in range(40_000 * 2):
+        s.step()
+    assert s.irq_flags.get(3, 0) >= 1, f"n={n} rise={rise}: clock-ready IRQ 3 missing"
+    assert s.irq_flags.get(2, 0) >= 1, f"n={n} rise={rise}: second-trigger IRQ 2 missing"
+    assert s.irq_flags.get(5, 0) >= 1, f"n={n} rise={rise}: ID-start IRQ 5 missing"
+    assert s.kick_edges and s.kick_edges[0] == rise + 1, \
+        f"n={n} rise={rise}: kick after {s.kick_edges} rising edges, wanted {rise + 1}"
+    assert s.total_pushed == id_len, f"n={n} rise={rise}: stored {s.total_pushed} ID samples, wanted {id_len}"
+    print(f"  ID probe n={n:>2} rise={rise:>2} (kick after edge {s.kick_edges[0]:>2}): "
+          f"IRQ3/2/5 fired, {s.total_pushed} ID samples stored")
+
 def main(build):
     gap_word = lambda g: [g]
     gp_word = lambda n: (lambda g: [n - 1, g])
@@ -167,12 +223,20 @@ def main(build):
         ("read_extra_controllers.pio.h", "read_precision_3bit", "Precision Pro 16x3", 2, 16, 0, True, 16, gap_word),
         ("read_extra_controllers.pio.h", "read_gamepad", "GamePad x1", 1, 5, 0, True, 5, gp_word(5)),
         ("read_extra_controllers.pio.h", "read_gamepad", "GamePad x4 chain", 1, 20, 0, True, 20, gp_word(20)),
+        ("read_extra_controllers.pio.h", "read_gamepad_1bit", "GamePad 1-bit x1", 1, 15, 0, True, 15, gp_word(15)),
+        ("read_extra_controllers.pio.h", "read_gamepad_1bit", "GamePad 1-bit x2", 1, 30, 0, True, 30, gp_word(30)),
+        ("read_extra_controllers.pio.h", "read_gamepad", "GamePad x3 chain", 1, 15, 0, True, 15, gp_word(15)),
+        ("read_extra_controllers.pio.h", "read_gamepad_1bit", "GamePad 1-bit x3", 1, 45, 0, True, 45, gp_word(45)),
+        ("read_extra_controllers.pio.h", "read_gamepad_1bit", "GamePad 1-bit x4", 1, 60, 0, True, 60, gp_word(60)),
     ]
     for header, name, label, cpu, n, ap, dma, wpp, txf in cases:
         for gap in (300, 1000, 2100):
             for lat in (20, 3000):
                 run_case(build, header, name, label, cpu, n, ap, dma, wpp, txf, gap, lat)
-    print("PIO retrigger gap simulation: PASS")
+    for n in (15, 30):
+        for rise in all_rises(n):
+            run_id_probe(build, n, rise)
+    print("PIO retrigger gap and ID-probe simulation: PASS")
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
