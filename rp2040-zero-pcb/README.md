@@ -1,3 +1,3 @@
 # Sidewiber Pico Zero
 
-![Sidewiber Pico Zero PCB](sidewiber-pico-zero.png)
+![Sidewiber RP2040-Zero PCB](sidewiber-pico-zero.png)

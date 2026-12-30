@@ -3633,12 +3633,6 @@
 		(uuid "2a1d311c-6d81-4860-aa7e-dcd06eb00e95")
 	)
 	(junction
-		(at 186.69 95.25)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "2e62cf92-c500-440d-aae7-9ccf013155ea")
-	)
-	(junction
 		(at 34.29 110.49)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -3667,12 +3661,6 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "be6d8b08-b651-4a74-b922-056a53f0305f")
-	)
-	(junction
-		(at 186.69 97.79)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "c6d2538b-187d-4988-b86b-b1b83cfe8793")
 	)
 	(junction
 		(at 34.29 142.24)
@@ -3721,6 +3709,10 @@
 		(uuid "289dd010-b378-4e7b-bbd1-6156f83b3cae")
 	)
 	(no_connect
+		(at 193.04 95.25)
+		(uuid "601fca93-f833-4225-a56d-1237169e57b3")
+	)
+	(no_connect
 		(at 101.6 57.15)
 		(uuid "7cf761bf-0fbb-482b-b386-0469091a3cc9")
 	)
@@ -3735,6 +3727,10 @@
 	(no_connect
 		(at 66.04 69.85)
 		(uuid "b60230b1-f5ec-4449-94e5-69ef536d18bd")
+	)
+	(no_connect
+		(at 193.04 97.79)
+		(uuid "c0189bb4-f278-40e6-a343-e8ff0e791d7c")
 	)
 	(no_connect
 		(at 252.73 27.94)
@@ -3805,16 +3801,6 @@
 			(type default)
 		)
 		(uuid "0b462aa8-e498-459b-aba6-26121979f4d4")
-	)
-	(wire
-		(pts
-			(xy 193.04 97.79) (xy 186.69 97.79)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "0b66dea3-b473-45cb-8ca8-dc375fd399f1")
 	)
 	(wire
 		(pts
@@ -3898,7 +3884,7 @@
 	)
 	(wire
 		(pts
-			(xy 186.69 90.17) (xy 186.69 95.25)
+			(xy 186.69 90.17) (xy 186.69 100.33)
 		)
 		(stroke
 			(width 0)
@@ -4305,16 +4291,6 @@
 			(type default)
 		)
 		(uuid "7b0ba6ce-7311-4230-91d8-84e8e1261bef")
-	)
-	(wire
-		(pts
-			(xy 193.04 95.25) (xy 186.69 95.25)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "7bca29c3-5f0a-422a-a0e8-e5cced4333f7")
 	)
 	(wire
 		(pts
@@ -4738,16 +4714,6 @@
 	)
 	(wire
 		(pts
-			(xy 186.69 95.25) (xy 186.69 97.79)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "e59d2499-2d52-4a8f-8146-08ff24f76fdf")
-	)
-	(wire
-		(pts
 			(xy 101.6 69.85) (xy 107.95 69.85)
 		)
 		(stroke
@@ -4785,16 +4751,6 @@
 			(type default)
 		)
 		(uuid "ed975a29-39c3-4832-942e-f09faa48a78a")
-	)
-	(wire
-		(pts
-			(xy 186.69 97.79) (xy 186.69 100.33)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "ee123dd4-9d15-4f91-ae6c-6d762b568515")
 	)
 	(wire
 		(pts
@@ -5928,7 +5884,7 @@
 			(uuid "1c783c34-c166-4966-b700-b75b2e835a00")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR011")
 					(unit 1)
@@ -6006,7 +5962,7 @@
 			(uuid "e815dea5-2a1e-4ea2-8ded-3f4cb648a7eb")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR03")
 					(unit 1)
@@ -6084,7 +6040,7 @@
 			(uuid "a1c02b7f-381e-4c73-808e-da2411bb119e")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR010")
 					(unit 1)
@@ -6101,7 +6057,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(fields_autoplaced yes)
 		(uuid "1bf3ce6b-90c5-4e75-af29-7b827e38417a")
 		(property "Reference" "J3"
@@ -6179,7 +6135,7 @@
 			(uuid "894e1498-55bd-4494-85cd-b7e0c3c8315b")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "J3")
 					(unit 1)
@@ -6455,7 +6411,7 @@
 			(uuid "399494e8-23d8-403c-b2f5-842bd421d9c5")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U1")
 					(unit 1)
@@ -6533,7 +6489,7 @@
 			(uuid "f7b01ef1-7124-41a2-b413-fc16fdbb404a")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR08")
 					(unit 1)
@@ -6649,7 +6605,7 @@
 			(uuid "ed0fb2de-4604-4923-ae1c-82d973ed55d4")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U2")
 					(unit 4)
@@ -6666,7 +6622,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(fields_autoplaced yes)
 		(uuid "330a7004-3eb0-45f6-9cb8-fc44e18bd1d3")
 		(property "Reference" "J2"
@@ -6744,7 +6700,7 @@
 			(uuid "00f1f18c-7462-49dc-90e8-4e01b08692de")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "J2")
 					(unit 1)
@@ -6822,7 +6778,7 @@
 			(uuid "1e2a00dd-6a68-4731-9498-2f4add0e60c0")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR05")
 					(unit 1)
@@ -6901,7 +6857,7 @@
 			(uuid "f1a68932-b23a-446a-9e81-1ee554c443fc")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "R2")
 					(unit 1)
@@ -6979,7 +6935,7 @@
 			(uuid "d34f3603-422e-4820-bd1b-49a4855658d4")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR01")
 					(unit 1)
@@ -7095,7 +7051,7 @@
 			(uuid "ed0fb2de-4604-4923-ae1c-82d973ed55d5")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U2")
 					(unit 5)
@@ -7173,7 +7129,7 @@
 			(uuid "f67bce86-a390-4801-b02a-cc6238bf92e1")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR09")
 					(unit 1)
@@ -7251,7 +7207,7 @@
 			(uuid "8539c4aa-a140-4aa5-8f31-e43b21807067")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR06")
 					(unit 1)
@@ -7268,7 +7224,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(fields_autoplaced yes)
 		(uuid "5ab2d108-840e-4a27-b1fc-bf1b479f4e81")
 		(property "Reference" "C1"
@@ -7331,7 +7287,7 @@
 			(uuid "731fbce6-84d0-45c3-b264-3c45584b3179")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "C1")
 					(unit 1)
@@ -7447,7 +7403,7 @@
 			(uuid "ed0fb2de-4604-4923-ae1c-82d973ed55d6")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U2")
 					(unit 1)
@@ -7571,7 +7527,7 @@
 			(uuid "072523b2-ece5-4385-9a56-15f1c03a24c4")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "DB15")
 					(unit 1)
@@ -7649,7 +7605,7 @@
 			(uuid "03a6fa86-0452-4a59-9a29-f32c4572ec11")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR07")
 					(unit 1)
@@ -7727,7 +7683,7 @@
 			(uuid "a07bcc3c-0a0e-46cd-99c7-4fa351e083e6")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR04")
 					(unit 1)
@@ -7829,7 +7785,7 @@
 			(uuid "10cda422-7f3f-4df2-8d61-61f4011b8fed")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "D1")
 					(unit 1)
@@ -7846,7 +7802,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(uuid "a8c5b860-adce-41da-8441-e2d8e115217d")
 		(property "Reference" "J1"
 			(at 110.236 78.74 0)
@@ -7921,7 +7877,7 @@
 			(uuid "7d9c9a0f-2c09-4949-a16f-75c3dd1f7320")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "J1")
 					(unit 1)
@@ -8037,7 +7993,7 @@
 			(uuid "ed0fb2de-4604-4923-ae1c-82d973ed55d7")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U2")
 					(unit 3)
@@ -8153,7 +8109,7 @@
 			(uuid "ed0fb2de-4604-4923-ae1c-82d973ed55d8")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "U2")
 					(unit 2)
@@ -8232,7 +8188,7 @@
 			(uuid "7789d7b3-853c-46ac-9974-b28480aec925")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "R1")
 					(unit 1)
@@ -8310,7 +8266,7 @@
 			(uuid "ac0fda67-d67f-4213-a897-9d0da278187c")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "#PWR02")
 					(unit 1)
@@ -8389,7 +8345,7 @@
 			(uuid "74a18143-8e6e-41e4-9e98-a11fd61c45b4")
 		)
 		(instances
-			(project "ffb-adapt-pico-zero-v2"
+			(project "sidewiber-pico-zero"
 				(path "/9cd94c7b-2c71-4c69-a42a-f63f34fd293f"
 					(reference "R3")
 					(unit 1)
