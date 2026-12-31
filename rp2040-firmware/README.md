@@ -1,6 +1,6 @@
 # Sidewiber 0.5.8
 
-**Sidewiber** is RP2040 firmware that connects Microsoft SideWinder Gameport controllers to a modern computer over USB. One firmware image identifies the attached controller, starts the matching input and force-feedback path, and only then attaches USB.
+Sidewiber is RP2040 firmware that connects Microsoft SideWinder Gameport controllers to a modern computer over USB. One firmware image identifies the attached controller, starts the matching input and force-feedback path, and only then attaches USB.
 
 ## Supported controllers
 
